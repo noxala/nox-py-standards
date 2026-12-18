@@ -51,9 +51,15 @@ sync. Ruff version changes require separate manual approval.
 - **`sync`** adopts shared settings and conventions, preserving local settings,
   comments, dependency pins, lockfiles and approval. It needs no Ruff/Pyright
   installation. Invalid TOML, unclassified overrides and competing configs block
-  writes. Repeated sync is byte-stable; each changed file is replaced atomically.
+  writes. Sync prepares all changed files before replacing any of them. For example,
+  if a changed snapshot cannot be written in `.noxala`, the TOML stays untouched.
+  Repeated sync leaves matching files untouched, even in read-only directories.
+  Each replacement is atomic. A failure during a later replacement cannot undo
+  one that already succeeded.
 
 Run from any consumer subdirectory, or use `nox-py-standards --root /repo check`.
+All three commands preserve the exact worktree name reported by Git, including
+trailing whitespace.
 `python -m nox_python_standards` exposes the same commands. Neither command installs
 dependencies. Repositories control their normal tool execution and environment.
 

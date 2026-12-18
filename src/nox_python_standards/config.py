@@ -136,7 +136,7 @@ class Configuration:
     @classmethod
     def read(cls, root: Path) -> Configuration:
         path = require_regular(root, Path("pyproject.toml"))
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", newline="")
         try:
             data = cast(dict[str, object], tomllib.loads(text))
         except tomllib.TOMLDecodeError as exc:
@@ -233,7 +233,9 @@ class Configuration:
                 + "\nReview drift, then explicitly run nox-py-standards sync."
             )
 
-    def sync(self) -> None:
+    def _synced_toml(self) -> str:
+        if not shared_diagnostics(self.tool):
+            return self.text
         document = tomlkit.parse(self.text)
         for key, value in policy().items():
             existing: object = self.tool
@@ -258,6 +260,10 @@ class Configuration:
         validate_boundary(proposed_tool)
         if shared_diagnostics(proposed_tool):
             raise StandardsError("Rendered shared configuration failed validation")
+        return rendered
+
+    def sync(self) -> None:
+        rendered = self._synced_toml()
         # Preflight both destinations before writing either file.
         for relative in (Path("pyproject.toml"), SNAPSHOT):
             destination = self.root / relative
@@ -265,22 +271,33 @@ class Configuration:
                 require_regular(self.root, relative)
             if any(parent.is_symlink() for parent in destination.parents):
                 raise StandardsError(f"Refusing symlink path: {relative}")
-        atomic_write(self.root / "pyproject.toml", rendered.encode())
-        atomic_write(self.root / SNAPSHOT, resource("PYTHON_CONVENTIONS.md").encode())
+        _replace_changed_files(
+            {
+                self.root / "pyproject.toml": rendered.encode(),
+                self.root / SNAPSHOT: resource("PYTHON_CONVENTIONS.md").encode(),
+            }
+        )
 
 
-def atomic_write(path: Path, contents: bytes) -> None:
-    if path.is_file() and path.read_bytes() == contents:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+def _replace_changed_files(files: dict[Path, bytes]) -> None:
+    # A regular snapshot can still be unreadable or its directory unwritable.
+    # Finish staging every change before the first per-file atomic replacement.
+    staged: dict[Path, Path] = {}
     try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(contents)
-            output.flush()
-            os.fchmod(output.fileno(), mode)
-        os.replace(temporary, path)
+        for path, contents in files.items():
+            if path.is_file() and path.read_bytes() == contents:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=f".{path.name}.", delete=False
+            ) as output:
+                staged[path] = Path(output.name)
+                output.write(contents)
+                output.flush()
+                os.fchmod(output.fileno(), mode)
+        for path, temporary in staged.items():
+            os.replace(temporary, path)
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)

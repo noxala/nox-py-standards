@@ -1,13 +1,16 @@
 # test/test_config.py
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shutil
 
 import pytest
 import tomlkit
 
 from nox_python_standards.cli import main
 from nox_python_standards.config import SNAPSHOT, Configuration
+from nox_python_standards.docs_cli import main as docs_main
 from nox_python_standards.repository import StandardsError
 
 
@@ -207,11 +210,17 @@ def test_missing_shared_table_is_repairable(consumer: Path) -> None:
 
 
 def test_conventions_drift_is_checked_and_repaired(consumer: Path) -> None:
+    config = consumer / "pyproject.toml"
+    crlf = config.read_bytes().replace(b"\n", b"\r\n")
+    config.write_bytes(crlf)
+    original = config.stat()
     (consumer / SNAPSHOT).write_text("changed guidance")
     with pytest.raises(StandardsError, match="conventions"):
         Configuration.read(consumer).check()
     Configuration.read(consumer).sync()
     Configuration.read(consumer).check()
+    assert config.read_bytes() == crlf
+    assert config.stat().st_ino == original.st_ino
 
 
 def test_sync_does_not_approve_ruff_or_require_executables(consumer: Path) -> None:
@@ -243,3 +252,77 @@ def test_symlink_snapshot_fails_before_writes(consumer: Path, tmp_path: Path) ->
         Configuration.read(consumer).sync()
     assert (consumer / "pyproject.toml").read_bytes() == original
     assert target.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "unwritable", "non-directory"])
+def test_snapshot_preparation_failure_leaves_both_files_untouched(
+    consumer: Path, failure: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replace(consumer, "line-length = 88", "line-length = 99")
+    guide = consumer / SNAPSHOT
+    guide.write_text("old conventions")
+    if failure == "non-directory":
+        guide.unlink()
+        guide.parent.rmdir()
+        guide.parent.write_text("local file")
+    before = snapshot(consumer)
+    restricted = guide if failure == "unreadable" else guide.parent
+    mode = restricted.stat().st_mode
+    try:
+        if failure != "non-directory":
+            restricted.chmod(0o000 if failure == "unreadable" else 0o555)
+            if os.access(restricted, os.R_OK if failure == "unreadable" else os.W_OK):
+                pytest.skip("This account bypasses file permissions")
+        assert main(["--root", str(consumer), "sync"]) == 1
+        assert ".noxala" in capsys.readouterr().err
+    finally:
+        restricted.chmod(mode)
+    assert snapshot(consumer) == before
+
+
+def test_sync_skips_a_matching_snapshot_in_a_read_only_directory(
+    consumer: Path,
+) -> None:
+    config = consumer / "pyproject.toml"
+    config.chmod(0o640)
+    guide = consumer / SNAPSHOT
+    original = guide.stat()
+    replace(consumer, "line-length = 88", "line-length = 99")
+    mode = guide.parent.stat().st_mode
+    try:
+        guide.parent.chmod(0o555)
+        assert main(["--root", str(consumer), "sync"]) == 0
+    finally:
+        guide.parent.chmod(mode)
+    assert guide.stat().st_ino == original.st_ino
+    assert config.stat().st_mode & 0o777 == 0o640
+    Configuration.read(consumer).check()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("name", [" project ", "project\n"])
+def test_commands_preserve_git_worktree_name(
+    consumer: Path,
+    version_tools: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    explicit: bool,
+) -> None:
+    parent = tmp_path_factory.mktemp("worktrees")
+    other = shutil.copytree(consumer, parent / name.rstrip())
+    intended = shutil.copytree(consumer, parent / name)
+    replace(other, "line-length = 88", "line-length = 95")
+    replace(intended, "line-length = 88", "line-length = 99")
+    with (intended / "pyproject.toml").open("a") as stream:
+        stream.write('\n[tool.nox-python-standards.docs]\ninclude = ["README.md"]\n')
+    (intended / "README.md").write_text("# Guide\n")
+    before = snapshot(other)
+    monkeypatch.chdir(parent if explicit else intended / "src")
+    options = ["--root", str(intended)] if explicit else []
+    assert main([*options, "sync"]) == 0
+    assert snapshot(other) == before
+    assert "line-length = 88" in (intended / "pyproject.toml").read_text()
+    assert main([*options, "check"]) == 0
+    assert docs_main(options) == 0
+    assert snapshot(other) == before

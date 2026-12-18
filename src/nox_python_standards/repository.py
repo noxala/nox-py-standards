@@ -1,6 +1,7 @@
 # src/nox_python_standards/repository.py
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 
@@ -45,7 +46,9 @@ def git(root: Path, *arguments: str) -> bytes:
 
 def project_root(explicit: Path | None) -> Path:
     location = Path.cwd() if explicit is None else explicit.resolve()
-    root = Path(git(location, "rev-parse", "--show-toplevel").decode().strip())
+    # Only the last LF belongs to Git. Earlier whitespace can name a sibling.
+    record = git(location, "rev-parse", "--show-toplevel")
+    root = Path(os.fsdecode(record.removesuffix(b"\n")))
     if explicit is not None and root.resolve() != location:
         raise StandardsError("--root must name the consumer Git root")
     return root.resolve()
@@ -61,13 +64,8 @@ def ignored(path: Path) -> bool:
 def files(root: Path) -> list[Path]:
     """Git supplies tracked and relevant untracked files without crawling vendors."""
     output = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    return sorted(
-        {
-            Path(p.decode())
-            for p in output.split(b"\0")
-            if p and not ignored(Path(p.decode()))
-        }
-    )
+    paths = (Path(os.fsdecode(item)) for item in output.split(b"\0") if item)
+    return sorted({path for path in paths if not ignored(path)})
 
 
 def in_scope(path: Path, sources: tuple[Path, ...]) -> bool:
