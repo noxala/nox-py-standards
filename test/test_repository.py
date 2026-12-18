@@ -75,52 +75,37 @@ def test_git_paths_round_trip_filesystem_bytes(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "diagnostic"),
+    ("relative", "kind"),
     [
-        ("parent-file", ".noxala"),
-        ("parent-link", "symlink"),
-        ("missing-parent-link", "symlink"),
-        ("snapshot-directory", str(SNAPSHOT)),
-        ("snapshot-fifo", str(SNAPSHOT)),
-        ("snapshot-link", "symlink"),
-        ("project-link", "symlink"),
-        ("project-directory", "pyproject.toml"),
+        (SNAPSHOT.parent, "file"),
+        (SNAPSHOT.parent, "link"),
+        (SNAPSHOT.parent, "dangling"),
+        (SNAPSHOT, "directory"),
+        (SNAPSHOT, "fifo"),
+        (SNAPSHOT, "dangling"),
+        (Path("pyproject.toml"), "link"),
+        (Path("pyproject.toml"), "directory"),
     ],
 )
 def test_invalid_destination_leaves_checkout_intact(
-    consumer: Path, kind: str, diagnostic: str, capsys: pytest.CaptureFixture[str]
+    consumer: Path, relative: Path, kind: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     replace(consumer, "line-length = 88", "line-length = 120")
-    snapshot = consumer / SNAPSHOT
-    snapshot.write_text("old guidance")
-    project = consumer / "pyproject.toml"
-    if kind == "parent-file":
-        snapshot.parent.rename(consumer / "backup")
-        snapshot.parent.write_text("occupied")
-    elif kind == "parent-link":
-        backup = snapshot.parent.rename(consumer / "backup")
-        snapshot.parent.symlink_to(backup)
-    elif kind == "missing-parent-link":
-        snapshot.parent.rename(consumer / "backup")
-        snapshot.parent.symlink_to(consumer / "absent")
-    elif kind == "snapshot-directory":
-        snapshot.unlink()
-        snapshot.mkdir()
-    elif kind == "snapshot-fifo":
-        snapshot.unlink()
-        os.mkfifo(snapshot)
-    elif kind == "snapshot-link":
-        snapshot.unlink()
-        snapshot.symlink_to(consumer / "absent")
-    elif kind == "project-link":
-        backup = project.rename(consumer / "backup")
-        project.symlink_to(backup)
+    (consumer / SNAPSHOT).write_text("old guidance")
+    path = consumer / relative
+    backup = path.rename(consumer / "backup")
+    if kind == "file":
+        path.write_text("occupied")
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(path)
     else:
-        project.rename(consumer / "backup")
-        project.mkdir()
+        path.symlink_to(backup if kind == "link" else consumer / "absent")
+
     original = _tree(consumer)
     assert main(["--root", str(consumer), "sync"]) == 1
-    assert diagnostic in capsys.readouterr().err
+    assert str(relative) in capsys.readouterr().err
     assert _tree(consumer) == original
 
 

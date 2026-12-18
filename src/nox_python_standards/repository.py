@@ -122,4 +122,9 @@ def replace_files(changes: dict[Path, tuple[bytes, int]]) -> None:
                 raise StandardsError(f"Cannot stage {path}: {exc}") from exc
 
         for path, temporary in staged.items():
-            temporary.replace(path)
+            try:
+                temporary.replace(path)
+            except OSError as exc:
+                raise StandardsError(
+                    f"Cannot replace {path}: {exc}. Check the diff and retry sync."
+                ) from exc

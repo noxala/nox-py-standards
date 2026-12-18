@@ -313,7 +313,8 @@ def verify(root: Path, temporary: Path) -> None:
     # Continue standards checks using the wheel rebuilt from the sdist.
     environment = temporary / "environment-1"
     python = environment / "bin/python"
-    consumer = temporary / "consumer"
+    # A trailing space is part of this checkout name.
+    consumer = temporary / "consumer "
     consumer.mkdir()
     run(["git", "init", "--quiet"], cwd=consumer, env=env)
     (consumer / "src").mkdir()
@@ -324,7 +325,8 @@ def verify(root: Path, temporary: Path) -> None:
         '[dependency-groups]\ndev = ["ruff==0.15.14", "pyright==1.1.411"]\n'
         '[tool.nox-python-standards]\nsources = ["src"]\ndependency-group = "dev"\n'
         '[tool.nox-python-standards.ruff]\nauthorized_version = "v0.15.14"\n'
-        '[tool.pyright]\ninclude = ["src"]\n'
+        '[tool.pyright]\ninclude = ["src"]\n',
+        newline="\r\n",
     )
     # Exclude developer environments so they cannot supply consumer-owned tools.
     system_paths = [
@@ -334,7 +336,16 @@ def verify(root: Path, temporary: Path) -> None:
     ]
     env["PATH"] = os.pathsep.join([str(environment / "bin"), *system_paths])
     cli = str(environment / "bin/nox-py-standards")
-    run([cli, "sync"], cwd=consumer, env=env)
+    run([cli, "sync"], cwd=consumer / "src", env=env)
+    project = consumer / "pyproject.toml"
+    guide = consumer / ".noxala/PYTHON_CONVENTIONS.md"
+    before = project.read_bytes()
+    conventions = guide.read_bytes()
+    if b"\n" in before.replace(b"\r\n", b""):
+        raise RuntimeError("Installed sync changed CRLF line endings")
+    run([cli, "--root", str(consumer), "sync"], cwd=temporary, env=env)
+    if project.read_bytes() != before or guide.read_bytes() != conventions:
+        raise RuntimeError("Second installed sync changed the consumer")
     run(
         [
             str(python),
@@ -349,7 +360,6 @@ def verify(root: Path, temporary: Path) -> None:
         cwd=consumer,
         env=env,
     )
-    before = (consumer / "pyproject.toml").read_bytes()
     missing = subprocess.run(
         [cli, "check"],
         cwd=consumer,
@@ -362,7 +372,7 @@ def verify(root: Path, temporary: Path) -> None:
         raise RuntimeError(
             f"Check did not report missing consumer tool: {missing.stderr}"
         )
-    if (consumer / "pyproject.toml").read_bytes() != before:
+    if project.read_bytes() != before or guide.read_bytes() != conventions:
         raise RuntimeError("Check modified consumer settings")
     run(
         [
