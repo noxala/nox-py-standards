@@ -167,6 +167,108 @@ def test_competing_root_configuration(consumer: Path, name: str) -> None:
         Configuration.read(consumer)
 
 
+def _assert_blocked(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    diagnostic: str,
+) -> None:
+    before = snapshot(consumer)
+    for command in ("check", "sync"):
+        assert main([command]) == 1
+        assert diagnostic in capsys.readouterr().err
+        assert not version_tools.exists()
+        assert snapshot(consumer) == before
+
+
+@pytest.mark.parametrize(
+    ("directory", "filename", "tracked"),
+    [
+        ("app", "first.py", True),
+        ("lib", "first.py", True),
+        ("libs", "first.py", True),
+        ("lib", "nested/types.pyi", False),
+        ("libs", "nested/analysis.ipynb", False),
+        ("app", "analysis.ipynb", True),
+        ("app", ".py", False),
+        ("app", ".pyi", False),
+        ("app", ".ipynb", False),
+    ],
+)
+def test_scoped_inputs_cannot_pick_up_an_ignored_ruff_config(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    directory: str,
+    filename: str,
+    tracked: bool,
+) -> None:
+    folder = consumer / "src" / directory
+    source = folder / filename
+    source.parent.mkdir(parents=True)
+    source.touch()
+    if tracked:
+        subprocess.run(["git", "add", str(source)], cwd=consumer, check=True)
+    (consumer / ".gitignore").write_text("ruff.toml\n")
+    (folder / "ruff.toml").write_text(
+        '[lint]\nselect = ["RUF015"]\nextend-safe-fixes = ["RUF015"]\n'
+    )
+    _assert_blocked(consumer, version_tools, capsys, f"src/{directory}/ruff.toml")
+
+
+@pytest.mark.parametrize("alias", ["linked", "linked/app"])
+def test_sources_require_real_paths_even_inside_the_worktree(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str], alias: str
+) -> None:
+    app = consumer / "src/app"
+    app.mkdir()
+    (app / "first.py").touch()
+    config = app / "ruff.toml"
+    config.touch()
+    (consumer / "linked").symlink_to("src", target_is_directory=True)
+    replace(consumer, 'sources = ["src"]', f'sources = ["{alias}"]')
+    _assert_blocked(consumer, version_tools, capsys, repr(alias))
+
+    replace(consumer, f'sources = ["{alias}"]', 'sources = ["src/app"]')
+    _assert_blocked(consumer, version_tools, capsys, "src/app/ruff.toml")
+    config.unlink()
+    assert main(["sync"]) == 0
+    assert main(["check"]) == 0
+
+
+@pytest.mark.parametrize("source", ["", "   ", "../src", "/"])
+def test_invalid_sources_do_not_expand_scope_or_permit_repairs(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    (consumer / "   ").mkdir()
+    replace(consumer, 'sources = ["src"]', f'sources = ["{source}"]')
+    (consumer / SNAPSHOT).write_text("old")
+    _assert_blocked(consumer, version_tools, capsys, f"source path: {source!r}")
+
+
+def test_explicit_repository_scope_includes_sources_outside_src(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = consumer / "other"
+    other.mkdir()
+    (other / "example.py").touch()
+    (other / "ruff.toml").touch()
+    Configuration.read(consumer).check()
+    replace(consumer, 'sources = ["src"]', 'sources = ["."]')
+    _assert_blocked(consumer, version_tools, capsys, "other/ruff.toml")
+
+
+@pytest.mark.parametrize("key", ["lint.select", "lint.isort.known-first-party"])
+def test_literal_dotted_keys_cannot_impersonate_shared_or_local_settings(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str], key: str
+) -> None:
+    # The actual setting and the approved "test/**/*.py" glob are still present.
+    replace(consumer, "[tool.ruff]", f'[tool.ruff]\n"{key}" = ["other"]')
+    replace(consumer, "line-length = 88", "line-length = 120")
+    (consumer / SNAPSHOT).write_text("old")
+    _assert_blocked(consumer, version_tools, capsys, f'"{key}"')
+
+
 @pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pyproject.toml"])
 def test_nested_configuration_affecting_untracked_source_is_rejected(
     consumer: Path,

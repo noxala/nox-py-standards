@@ -156,6 +156,15 @@ def test_como_policy_passes(tmp_path: Path) -> None:
     assert "passed" in result.stdout
 
 
+def test_tracked_library_guide_is_checked(tmp_path: Path) -> None:
+    _write_valid_repository(tmp_path)
+    _write(tmp_path / "src/lib/AGENTS.md", "[Missing](missing.md)\n")
+    subprocess.run(["git", "add", "src/lib/AGENTS.md"], cwd=tmp_path, check=True)
+    result = _run_checker(tmp_path)
+    assert result.returncode == 1
+    assert "src/lib/AGENTS.md has broken link: missing.md" in result.stderr
+
+
 def test_size_ceiling_failure_is_actionable(tmp_path: Path) -> None:
     _write_valid_repository(tmp_path)
     _write(tmp_path / "AGENTS.md", "x" * (8 * 1024 + 1))

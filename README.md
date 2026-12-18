@@ -127,19 +127,41 @@ that explain why two similar commands exist.
 ## Native fix policy
 
 Checked Ruff settings enforce its exact version and approve PT007 via
-`extend-safe-fixes = ["PT007"]`; other unsafe fixes remain disabled. Keep repair
-recipes local, for example:
+`extend-safe-fixes = ["PT007"]`. Other unsafe fixes remain disabled.
+
+For a repository with one policy, pass the checked root configuration to both
+the formatter and the linter. For example, a consumer targeting Python 3.14
+with sources in `src` and `test` and vendored code under `src/vendor` keeps
+these local settings alongside its pins, manual approval and shared settings.
+
+```toml
+[tool.nox-python-standards]
+sources = ["src", "test"]
+dependency-group = "dev"
+
+[tool.ruff]
+target-version = "py314"
+extend-exclude = ["vendor"]
+```
+
+Set the target to the Python version the consumer supports so the formatter
+and linter use it even without `requires-python`. Run from the Git root.
 
 ```make
 ruff:
 	uv run --locked nox-py-standards check
-	uv run --locked ruff format .
-	uv run --locked ruff check --fix .
-	uv run --locked ruff format .
+	uv run --locked ruff format --config pyproject.toml src test
+	uv run --locked ruff check --config pyproject.toml --fix src test
+	uv run --locked ruff format --config pyproject.toml src test
 ```
 
-Repeat until stable. CLI flags can override settings; review and test recipes
-to preserve the policy.
+Suppose `src/lib/ruff.toml` promotes RUF015 to a safe fix. With automatic
+discovery, Ruff can rewrite `list(xs)[0]` to `next(iter(xs))`, changing the
+exception for empty input from `IndexError` to `StopIteration`. The standards
+check blocks the recipe and names the conflict. Even if run separately, the
+explicit root command reports RUF015 and leaves that expression alone. Remove
+the conflicting configuration and repeat the recipe until stable. Review CLI
+overrides and use the same configuration and paths in CI.
 
 ## Configuration ownership
 
@@ -155,6 +177,29 @@ owns generated first-party lists. Unrelated tables are preserved.
 
 Unclassified overrides, inheritance, root `ruff.toml`, `.ruff.toml` or
 `pyrightconfig.json`, and nested Ruff configs affecting scoped Git sources fail.
+Write `select` in `[tool.ruff.lint]`. Quoting the whole key as `"lint.select"`
+under `[tool.ruff]` creates a single unknown name. Keep file globs such as
+`"test/**/*.py"` quoted in the per-file table.
+
+### Source scope
+
+Declare existing, nonblank, Git-root-relative paths in `sources`. Use `"."`
+for the whole checkout. If `linked` points to `src`, use `src/app` to match
+the paths Git records. Both commands reject symlinks anywhere in a configured
+source path, including `linked` and `linked/app`.
+
+For tracked and nonignored untracked `.py`, `.pyi` and `.ipynb` files in scope,
+both commands check each ancestor for `ruff.toml`, `.ruff.toml` or a
+`pyproject.toml` with Ruff settings. Even a Git-ignored configuration can
+change how Ruff treats a tracked file. Ordinary `lib` and `libs` directories
+participate in both source discovery and documentation selection.
+
+Keep native paths and exclusions aligned with the
+[Git inventory](src/nox_python_standards/repository.py). It skips vendor,
+virtual environment and build directories. Exclude those directories from
+Ruff where needed and keep its inputs within `sources`. Inspect the files
+with `uv run --locked ruff check --config pyproject.toml --show-files src test`.
+The standards check does not evaluate Ruff's globs or verify native coverage.
 
 Policy originated in [COMO](https://github.com/noxala/como/tree/da28acec147d114270ba4524f51a47a5afb2515e);
 this package has no consumer dependency.

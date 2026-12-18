@@ -27,8 +27,6 @@ IGNORED_DIRS = frozenset(
         "build",
         "dist",
         "htmlcov",
-        "lib",
-        "libs",
         "node_modules",
         "site-packages",
         "third_party",
