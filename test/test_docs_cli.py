@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import tomllib
 
 import pytest
 
@@ -167,14 +168,15 @@ def test_bad_explicit_root_is_actionable(docs_consumer: Path) -> None:
     assert main(["--root", str(docs_consumer / "docs")]) == 1
 
 
-def test_version_does_not_need_consumer_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as result:
-        main(["--version"])
-    assert result.value.code == 0
-    assert "0.4.3" in capsys.readouterr().out
+@pytest.mark.parametrize("command", ["nox-py-standards", "nox-docs-check"])
+def test_version_does_not_need_consumer_policy(tmp_path: Path, command: str) -> None:
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(project.read_text())["project"]["version"]
+    result = subprocess.run(
+        [command, "--version"], cwd=tmp_path, text=True, capture_output=True, check=True
+    )
+    assert result.stdout == f"{expected}\n"
+    assert result.stderr == ""
 
 
 def test_complete_compact_documentation_example(docs_consumer: Path) -> None:

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=80"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -21,6 +21,7 @@ nox-py-standards = "nox_python_standards.cli:main"
 nox-docs-check = "nox_python_standards.docs_cli:main"
 
 [dependency-groups]
+release = ["packaging==26.3"]
 dev = ["pytest==9.0.3", "ruff==0.15.14", "pyright==1.1.411"]
 
 [tool.setuptools.packages.find]

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
 
@@ -177,6 +178,39 @@ def verify_docs_cli(environment: Path, consumer: Path, env: dict[str, str]) -> N
         raise RuntimeError("Failed documentation check modified guide")
 
 
+def verify_metadata(archive: Path, version: str, data: bytes) -> None:
+    metadata = BytesParser().parsebytes(data)
+    if (
+        metadata["Name"] != "nox-py-standards"
+        or metadata["Version"] != version
+        or metadata["License-Expression"] != "0BSD"
+        or metadata.get_all("License-File") != ["LICENSE"]
+    ):
+        raise RuntimeError(
+            f"{archive.name} must declare nox-py-standards {version} and 0BSD"
+        )
+
+
+def verify_wheel(root: Path, wheel: Path, version: str, required: set[str]) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        if not required <= {Path(name).name for name in archive.namelist()}:
+            raise RuntimeError("Wheel missing policy resources")
+        verify_metadata(
+            wheel,
+            version,
+            archive.read(
+                next(name for name in archive.namelist() if name.endswith("/METADATA"))
+            ),
+        )
+        license_path = next(
+            name
+            for name in archive.namelist()
+            if name.endswith(".dist-info/licenses/LICENSE")
+        )
+        if archive.read(license_path) != (root / "LICENSE").read_bytes():
+            raise RuntimeError(f"{wheel.name} license text differs from 0BSD")
+
+
 def verify(root: Path, temporary: Path) -> None:
     uv = shutil.which("uv")
     if uv is None:
@@ -186,6 +220,7 @@ def verify(root: Path, temporary: Path) -> None:
     env.pop("VIRTUAL_ENV", None)
     # No dependency cache or sibling checkout may supply a missing package resource.
     env["UV_CACHE_DIR"] = str(temporary / "cache")
+    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     artifacts = temporary / "artifacts"
     run([uv, "build", "--out-dir", str(artifacts)], cwd=root, env=env)
     sdist = next(artifacts.glob("*.tar.gz"))
@@ -196,26 +231,6 @@ def verify(root: Path, temporary: Path) -> None:
         "versions.json",
         "PYTHON_CONVENTIONS.md",
     }
-    with zipfile.ZipFile(wheel) as archive:
-        if not required <= {Path(name).name for name in archive.namelist()}:
-            raise RuntimeError("Wheel missing policy resources")
-        metadata = BytesParser().parsebytes(
-            archive.read(
-                next(name for name in archive.namelist() if name.endswith("/METADATA"))
-            )
-        )
-        license_path = next(
-            name
-            for name in archive.namelist()
-            if name.endswith(".dist-info/licenses/LICENSE")
-        )
-        if (
-            metadata["Name"] != "nox-py-standards"
-            or metadata["License-Expression"] != "0BSD"
-            or metadata.get_all("License-File") != ["LICENSE"]
-            or archive.read(license_path) != (root / "LICENSE").read_bytes()
-        ):
-            raise RuntimeError("Wheel distribution name or 0BSD license differs")
     extracted = temporary / "extracted"
     with tarfile.open(sdist) as archive:
         if not required <= {Path(member.name).name for member in archive.getmembers()}:
@@ -230,17 +245,18 @@ def verify(root: Path, temporary: Path) -> None:
         }:
             raise RuntimeError("Sdist missing documentation policy examples")
         archive.extractall(extracted, filter="data")
-    if (next(extracted.iterdir()) / "LICENSE").read_bytes() != (
-        root / "LICENSE"
-    ).read_bytes():
+    source = next(extracted.iterdir())
+    verify_metadata(sdist, version, (source / "PKG-INFO").read_bytes())
+    if (source / "LICENSE").read_bytes() != (root / "LICENSE").read_bytes():
         raise RuntimeError("Sdist license text differs from 0BSD")
     rebuilt = temporary / "rebuilt"
     run(
         [uv, "build", "--wheel", "--out-dir", str(rebuilt)],
-        cwd=next(extracted.iterdir()),
+        cwd=source,
         env=env,
     )
     for index, distribution in enumerate((wheel, next(rebuilt.glob("*.whl")))):
+        verify_wheel(root, distribution, version, required)
         environment = temporary / f"environment-{index}"
         run(
             [uv, "venv", "--python", sys.executable, str(environment)],
@@ -259,6 +275,17 @@ def verify(root: Path, temporary: Path) -> None:
             cwd=temporary,
             env=env,
         )
+        for command in ("nox-py-standards", "nox-docs-check"):
+            result = subprocess.run(
+                [environment / "bin" / command, "--version"],
+                cwd=temporary,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            if result.stdout != f"{version}\n" or result.stderr:
+                raise RuntimeError(f"Incorrect installed version output: {result}")
         verify_docs_cli(environment, temporary / f"docs-consumer-{index}", env)
     # Continue standards checks using the wheel rebuilt from the sdist.
     environment = temporary / "environment-1"

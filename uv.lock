@@ -43,6 +43,9 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+release = [
+    { name = "packaging" },
+]
 
 [package.metadata]
 requires-dist = [{ name = "tomlkit", specifier = "==0.15.0" }]
@@ -53,6 +56,7 @@ dev = [
     { name = "pytest", specifier = "==9.0.3" },
     { name = "ruff", specifier = "==0.15.14" },
 ]
+release = [{ name = "packaging", specifier = "==26.3" }]
 
 [[package]]
 name = "packaging"
