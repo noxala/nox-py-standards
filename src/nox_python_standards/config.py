@@ -11,7 +11,7 @@ from typing import cast
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import AoT, Array, InlineTable
+from tomlkit.items import AoT, Array, InlineTable, String
 
 from nox_python_standards.repository import (
     StandardsError,
@@ -136,6 +136,15 @@ def shared_diagnostics(tool: dict[str, object]) -> list[str]:
     return problems
 
 
+def _has_array_comments(array: Array) -> bool:
+    # Compare the original TOML spelling. Counting a decoded \u0023 as a
+    # literal hash could hide a real comment next to that string.
+    quoted = sum(
+        item.as_string().count("#") for item in array.value if isinstance(item, String)
+    )
+    return array.as_string().count("#") > quoted
+
+
 def _set_shared(document: tomlkit.TOMLDocument, key: str, value: object) -> None:
     parts = ["tool", *key.split(".")]
     current = table(document, PROJECT.name)
@@ -149,7 +158,7 @@ def _set_shared(document: tomlkit.TOMLDocument, key: str, value: object) -> None
             )
         if index == len(parts) - 1:
             old = current.get(part)
-            if isinstance(old, Array) and "#" in old.as_string():
+            if isinstance(old, Array) and _has_array_comments(old):
                 raise StandardsError(
                     f"{PROJECT}: replacing tool.{key} could discard array comments. "
                     "Move comments above the setting and retry."
@@ -298,6 +307,8 @@ class Configuration:
             )
         guidance = (
             f"{PROJECT}: cannot safely repair this TOML layout. "
+            "Write dotted keys in explicit sections. For example, move "
+            "lint.select from [tool.ruff] to select under [tool.ruff.lint]. "
             "Expand inline tables and declare parent tables before children "
             "(for example, [tool.ruff] before [tool.ruff.lint])."
         )

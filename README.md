@@ -72,6 +72,11 @@ settings updated.
 
 - Leave comments above a shared array or after its closing bracket. If a changed
   array has comments inside it, move them above the setting before retrying.
+  A `#` inside a string such as `"import re  # noqa: F401"` is part of the value
+  and does not block replacement.
+- If sync cannot safely repair dotted keys, move them into explicit sections.
+  For example, change `lint.select = ["E"]` under `[tool.ruff]` to `select = ["E"]`
+  under `[tool.ruff.lint]` and retry.
 - Sync can update existing inline fields. To add missing fields, expand an inline
   table such as `ruff = { target-version = "py314" }` under `[tool]` into a
   `[tool.ruff]` section with `target-version = "py314"` on its own line. If the

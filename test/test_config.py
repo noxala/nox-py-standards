@@ -317,6 +317,49 @@ def test_missing_shared_keys_are_added_with_crlf(consumer: Path) -> None:
     assert b"\n" not in project.read_bytes().replace(b"\r\n", b"")
 
 
+@pytest.mark.parametrize(
+    "imports",
+    [
+        '["import re  # noqa: F401"]',
+        "['import re  # noqa: F401', 'import os  # keep']",
+        '["""import re  # "quoted" reason"""]',
+        "['''import re  # reason''']",
+    ],
+)
+def test_quoted_hashes_allow_repair_and_preserve_trailing_comment(
+    consumer: Path, imports: str
+) -> None:
+    setting = 'required-imports = ["from __future__ import annotations"]'
+    replace(consumer, setting, setting + " # team note")
+    expected = snapshot(consumer)
+    replace(consumer, setting, f"required-imports = {imports}")
+    subprocess.run(
+        ["ruff", "check", "--show-settings", "src/example.py"],
+        cwd=consumer,
+        check=True,
+        capture_output=True,
+    )
+    assert main(["--root", str(consumer), "sync"]) == 0
+    Configuration.read(consumer).check()
+    assert snapshot(consumer) == expected
+
+
+@pytest.mark.parametrize("hash_mark", ["#", r"\u0023"])
+def test_quoted_hash_cannot_hide_an_array_comment(
+    consumer: Path, hash_mark: str
+) -> None:
+    replace(
+        consumer,
+        'required-imports = ["from __future__ import annotations"]',
+        f'required-imports = ["import re  {hash_mark} noqa: F401", # team note\n]',
+    )
+    (consumer / SNAPSHOT).write_text("old")
+    original = snapshot(consumer)
+    with pytest.raises(StandardsError, match=r"required-imports.*array comments"):
+        Configuration.read(consumer).sync()
+    assert snapshot(consumer) == original
+
+
 def test_commented_drifted_array_refuses_loss_before_either_write(
     consumer: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -374,6 +417,31 @@ def test_extending_inline_table_explains_how_to_expand_it(
     assert "inline table tool.ruff" in error
     assert "Expand it into [tool.ruff]" in error
     assert snapshot(consumer) == original
+
+
+def test_unsafe_dotted_key_repair_explains_how_to_retry(
+    consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_text(
+        project.read_text().split("[tool.ruff]")[0]
+        + '[tool.ruff]\nlint.select = ["E"] # keep\n'
+    )
+    ruff = ["ruff", "check", "--show-settings", "src/example.py"]
+    subprocess.run(ruff, cwd=consumer, check=True, capture_output=True)
+    (consumer / SNAPSHOT).write_text("drift")
+    original = snapshot(consumer)
+    assert main(["--root", str(consumer), "sync"]) == 1
+    error = capsys.readouterr().err
+    assert "lint.select" in error
+    assert "select under [tool.ruff.lint]" in error
+    assert snapshot(consumer) == original
+
+    replace(consumer, "lint.select =", "[tool.ruff.lint]\nselect =")
+    assert main(["--root", str(consumer), "sync"]) == 0
+    Configuration.read(consumer).check()
+    assert "# keep" in project.read_text()
+    subprocess.run(ruff, cwd=consumer, check=True, capture_output=True)
 
 
 def test_stale_configuration_cannot_overwrite_new_local_settings(
