@@ -12,6 +12,13 @@ import tempfile
 import tomllib
 import zipfile
 
+_REQUIRED_RESOURCES = {
+    "policy.json",
+    "ownership.json",
+    "versions.json",
+    "PYTHON_CONVENTIONS.md",
+}
+
 
 def run(arguments: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(arguments, cwd=cwd, env=env, check=True)
@@ -191,23 +198,25 @@ def verify_metadata(archive: Path, version: str, data: bytes) -> None:
         )
 
 
-def verify_wheel(root: Path, wheel: Path, version: str, required: set[str]) -> None:
+def verify_wheel(root: Path, wheel: Path, version: str, builder: str) -> None:
     with zipfile.ZipFile(wheel) as archive:
-        if not required <= {Path(name).name for name in archive.namelist()}:
+        if not _REQUIRED_RESOURCES.issubset(
+            Path(name).name for name in archive.namelist()
+        ):
             raise RuntimeError("Wheel missing policy resources")
-        verify_metadata(
-            wheel,
-            version,
-            archive.read(
-                next(name for name in archive.namelist() if name.endswith("/METADATA"))
-            ),
-        )
-        license_path = next(
-            name
+        dist_info = next(
+            name.removesuffix("/METADATA")
             for name in archive.namelist()
-            if name.endswith(".dist-info/licenses/LICENSE")
+            if name.endswith(".dist-info/METADATA")
         )
-        if archive.read(license_path) != (root / "LICENSE").read_bytes():
+        verify_metadata(wheel, version, archive.read(f"{dist_info}/METADATA"))
+        info = BytesParser().parsebytes(archive.read(f"{dist_info}/WHEEL"))
+        if info["Generator"] != f"setuptools ({builder})":
+            raise RuntimeError(f"{wheel.name} was built by {info['Generator']!r}")
+        if (
+            archive.read(f"{dist_info}/licenses/LICENSE")
+            != (root / "LICENSE").read_bytes()
+        ):
             raise RuntimeError(f"{wheel.name} license text differs from 0BSD")
 
 
@@ -220,20 +229,31 @@ def verify(root: Path, temporary: Path) -> None:
     env.pop("VIRTUAL_ENV", None)
     # No dependency cache or sibling checkout may supply a missing package resource.
     env["UV_CACHE_DIR"] = str(temporary / "cache")
-    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    # Use the release timestamp for both builds, even if the rebuild starts later.
+    env["SOURCE_DATE_EPOCH"] = subprocess.check_output(
+        ["git", "show", "-s", "--format=%ct", "HEAD"], cwd=root, text=True
+    ).strip()
+    config = tomllib.loads((root / "pyproject.toml").read_text())
+    version = config["project"]["version"]
+    builder = next(
+        (
+            pin.removeprefix("setuptools==")
+            for pin in config["build-system"]["requires"]
+            if pin.startswith("setuptools==")
+        ),
+        None,
+    )
+    if not builder:
+        raise RuntimeError("Pin the exact setuptools version in build-system.requires")
     artifacts = temporary / "artifacts"
     run([uv, "build", "--out-dir", str(artifacts)], cwd=root, env=env)
     sdist = next(artifacts.glob("*.tar.gz"))
     wheel = next(artifacts.glob("*.whl"))
-    required = {
-        "policy.json",
-        "ownership.json",
-        "versions.json",
-        "PYTHON_CONVENTIONS.md",
-    }
     extracted = temporary / "extracted"
     with tarfile.open(sdist) as archive:
-        if not required <= {Path(member.name).name for member in archive.getmembers()}:
+        if not _REQUIRED_RESOURCES.issubset(
+            Path(member.name).name for member in archive.getmembers()
+        ):
             raise RuntimeError("Sdist missing policy resources")
         documentation = {
             "docs/DOCUMENTATION_CHECKS.md",
@@ -255,8 +275,11 @@ def verify(root: Path, temporary: Path) -> None:
         cwd=source,
         env=env,
     )
-    for index, distribution in enumerate((wheel, next(rebuilt.glob("*.whl")))):
-        verify_wheel(root, distribution, version, required)
+    rebuilt_wheel = next(rebuilt.glob("*.whl"))
+    if wheel.read_bytes() != rebuilt_wheel.read_bytes():
+        raise RuntimeError("Rebuilding the wheel from the sdist changed its bytes")
+    for index, distribution in enumerate((wheel, rebuilt_wheel)):
+        verify_wheel(root, distribution, version, builder)
         environment = temporary / f"environment-{index}"
         run(
             [uv, "venv", "--python", sys.executable, str(environment)],

@@ -144,10 +144,11 @@ uv run --locked python tools/verify_distribution.py
 ```
 
 [CI](.github/workflows/ci.yml) runs on Linux/macOS. Distribution verification
-checks the wheel and sdist metadata against `pyproject.toml`, rebuilds from sdist
-and checks both installed commands' exact `--version` output in each non-editable
-installation. It also exercises sync without tools and check with missing/present
-tools.
+checks the wheel and sdist metadata against `pyproject.toml`, verifies the wheel
+generator matches the setuptools pin and requires a byte-identical wheel when
+rebuilt from the sdist. It checks both commands' exact `--version` output in each
+non-editable installation and exercises sync without tools and check with
+missing/present tools.
 
 Require `ci-gate` before merging. On pull requests it requires both quality jobs
 and the [read-only release detector](.github/workflows/detect-release.yml).
@@ -187,7 +188,7 @@ PRs and automatic releases use uv 0.13.6 and Python 3.14.10 with the locked
 objects, so use committed changes for a local rehearsal. From a temporary clone,
 update `project.version` and the installation example, run `uv lock`, commit
 locally and run the [full checks](#ci-and-package-development). Leave test
-expectations unchanged. To compare the two commits without publishing, run:
+expectations unchanged. These commands compare the two commits without publishing.
 
 ```sh
 uv python install 3.14.10

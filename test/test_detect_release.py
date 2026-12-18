@@ -72,6 +72,15 @@ def test_bump_uses_exact_push_even_after_a_later_commit(
     assert result.stdout == "tag=v1.2.4rc1\n"
 
 
+def test_missing_commit_cannot_be_treated_as_unchanged(
+    tmp_path: Path, before: str
+) -> None:
+    result = _detect(tmp_path, before, "0" * 40)
+    assert result.returncode != 0
+    assert "Cannot read project metadata" in result.stderr
+    assert result.stdout == ""
+
+
 def test_rename_fails_even_without_a_bump(tmp_path: Path, before: str) -> None:
     after = _commit(tmp_path, '"1.2.3"', name="another-project")
     result = _detect(tmp_path, before, after)

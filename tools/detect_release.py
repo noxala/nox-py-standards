@@ -12,8 +12,11 @@ from packaging.version import InvalidVersion, Version
 def project_version(commit: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise SystemExit("Expected a full Git commit SHA")
-    content = subprocess.check_output(["git", "show", f"{commit}:pyproject.toml"])
-    project = tomllib.loads(content.decode("utf-8"))["project"]
+    try:
+        content = subprocess.check_output(["git", "show", f"{commit}:pyproject.toml"])
+        project = tomllib.loads(content.decode("utf-8"))["project"]
+    except (subprocess.CalledProcessError, KeyError, ValueError) as exc:
+        raise SystemExit(f"Cannot read project metadata at {commit}") from exc
     if project.get("name") != "nox-py-standards":
         raise SystemExit("Package renames require an explicit release change")
     version = project.get("version")
