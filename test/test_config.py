@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import stat
+import subprocess
 
 import pytest
 import tomlkit
@@ -243,3 +245,182 @@ def test_symlink_snapshot_fails_before_writes(consumer: Path, tmp_path: Path) ->
         Configuration.read(consumer).sync()
     assert (consumer / "pyproject.toml").read_bytes() == original
     assert target.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("snapshot_missing", [False, True])
+def test_matching_crlf_config_skips_rendering(
+    consumer: Path, monkeypatch: pytest.MonkeyPatch, snapshot_missing: bool
+) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_bytes(project.read_bytes().replace(b"\n", b"\r\n"))
+    original = snapshot(consumer)
+    inode = project.stat().st_ino
+    if snapshot_missing:
+        (consumer / SNAPSHOT).unlink()
+        (consumer / SNAPSHOT.parent).rmdir()
+
+    def unexpected_render(text: str) -> None:
+        pytest.fail("A compliant TOML document must bypass rendering")
+
+    monkeypatch.setattr(tomlkit, "parse", unexpected_render)
+    assert main(["--root", str(consumer), "sync"]) == 0
+    assert snapshot(consumer) == original
+    assert project.stat().st_ino == inode
+
+
+def test_repair_changes_only_drifted_values_and_preserves_modes(consumer: Path) -> None:
+    project = consumer / "pyproject.toml"
+    guide = consumer / SNAPSHOT
+    (consumer / "uv.lock").write_bytes(b"# consumer-owned\r\nversion = 1\r\n")
+    replace(
+        consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "manual"'
+    )
+    replace(consumer, "line-length = 88", "line-length = 88  # team note")
+    replace(consumer, 'select = ["A",', 'select = [\n    "A", # keep me\n')
+    text = project.read_text() + (
+        '\n[tool.nox-python-standards.docs]\ninclude = ["AGENTS.md"]\n'
+        '[[tool.nox-python-standards.docs.navigation]]\npath = "AGENTS.md"\n'
+        'targets = ["docs/guide.md#info"]\n'
+        '\n[tool.unrelated]\npaths = { "app.py" = "src" } # local\nflag = true\n'
+    )
+    project.write_bytes(text.replace("\n", "\r\n").encode())
+    project.chmod(0o640)
+    guide.chmod(0o600)
+    expected = snapshot(consumer)
+    project.write_bytes(
+        project.read_bytes()
+        .replace(b"line-length = 88", b"line-length = 111")
+        .replace(b'typeCheckingMode = "strict"', b'typeCheckingMode = "basic"')
+    )
+    guide.write_text("old conventions")
+    before = (project.stat().st_ino, guide.stat().st_ino)
+    Configuration.read(consumer).sync()
+    assert snapshot(consumer) == expected
+    assert stat.S_IMODE(project.stat().st_mode) == 0o640
+    assert stat.S_IMODE(guide.stat().st_mode) == 0o600
+    assert project.stat().st_ino != before[0]
+    assert guide.stat().st_ino != before[1]
+    installed = (project.stat().st_ino, guide.stat().st_ino)
+    Configuration.read(consumer).sync()
+    assert snapshot(consumer) == expected
+    assert (project.stat().st_ino, guide.stat().st_ino) == installed
+
+
+def test_missing_shared_keys_are_added_with_crlf(consumer: Path) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_bytes(
+        project.read_bytes().replace(b"fix = false\n", b"").replace(b"\n", b"\r\n")
+    )
+    Configuration.read(consumer).sync()
+    Configuration.read(consumer).check()
+    assert b"fix = false\r\n" in project.read_bytes()
+    assert b"\n" not in project.read_bytes().replace(b"\r\n", b"")
+
+
+def test_commented_drifted_array_refuses_loss_before_either_write(
+    consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replace(consumer, 'select = ["A",', 'select = [\n "F", # required explanation\n')
+    (consumer / SNAPSHOT).write_text("old")
+    original = snapshot(consumer)
+    assert main(["--root", str(consumer), "sync"]) == 1
+    message = capsys.readouterr().err
+    assert "tool.ruff.lint.select" in message
+    assert "Move comments above" in message
+    assert snapshot(consumer) == original
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        '[tool.ruff.lint]\nselect = ["E"] # keep\n'
+        '[tool.ruff]\ntarget-version = "py314"\nline-length = 111\n',
+        '[tool.ruff]\nformat = { quote-style = "single", indent-style = "space", '
+        'line-ending = "lf", skip-magic-trailing-comma = false, '
+        "docstring-code-format = true } # keep\n",
+    ],
+)
+def test_repair_native_child_first_and_inline_tables(
+    consumer: Path, layout: str
+) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_text(project.read_text().split("[tool.ruff]")[0] + layout)
+    ruff = ["ruff", "check", "--show-settings", "src/example.py"]
+    subprocess.run(ruff, cwd=consumer, check=True, capture_output=True)
+    Configuration.read(consumer).sync()
+    Configuration.read(consumer).check()
+    assert "# keep" in project.read_text()
+    subprocess.run(ruff, cwd=consumer, check=True, capture_output=True)
+
+
+def test_extending_inline_table_explains_how_to_expand_it(
+    consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_text(
+        project.read_text().split("[tool.ruff]")[0]
+        + '[tool]\nruff = { line-length = 99, target-version = "py314" }\n'
+    )
+    subprocess.run(
+        ["ruff", "check", "--show-settings", "src/example.py"],
+        cwd=consumer,
+        check=True,
+        capture_output=True,
+    )
+    (consumer / SNAPSHOT).write_text("drift")
+    original = snapshot(consumer)
+    assert main(["--root", str(consumer), "sync"]) == 1
+    error = capsys.readouterr().err
+    assert "inline table tool.ruff" in error
+    assert "Expand it into [tool.ruff]" in error
+    assert snapshot(consumer) == original
+
+
+def test_stale_configuration_cannot_overwrite_new_local_settings(
+    consumer: Path,
+) -> None:
+    replace(consumer, "line-length = 88", "line-length = 100")
+    configuration = Configuration.read(consumer)
+    replace(consumer, 'target-version = "py314"', 'target-version = "py313"')
+    original = snapshot(consumer)
+    with pytest.raises(StandardsError, match="changed during sync"):
+        configuration.sync()
+    assert snapshot(consumer) == original
+
+
+def test_mixed_endings_block_only_toml_repairs(consumer: Path) -> None:
+    project = consumer / "pyproject.toml"
+    project.write_bytes(project.read_bytes() + b"# local note\r\n")
+    (consumer / SNAPSHOT).write_text("old")
+    Configuration.read(consumer).sync()
+    assert project.read_bytes().endswith(b"# local note\r\n")
+    project.write_bytes(
+        project.read_bytes().replace(b"line-length = 88", b"line-length = 99")
+    )
+    (consumer / SNAPSHOT).write_text("old")
+    original = snapshot(consumer)
+    with pytest.raises(StandardsError, match="mixed line endings"):
+        Configuration.read(consumer).sync()
+    assert snapshot(consumer) == original
+
+
+def test_rejects_a_renderer_that_changes_a_local_value_type(
+    consumer: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replace(consumer, "line-length = 88", "line-length = 99")
+    with (consumer / "pyproject.toml").open("a") as stream:
+        stream.write("\n[tool.local]\nenabled = true\n")
+    (consumer / SNAPSHOT).write_text("old")
+    original = snapshot(consumer)
+    render = tomlkit.TOMLDocument.as_string
+
+    def lossy_render(document: tomlkit.TOMLDocument) -> str:
+        text = render(document)
+        if "line-length = 88" in text:
+            return text.replace("enabled = true", "enabled = 1")
+        return text
+
+    monkeypatch.setattr(tomlkit.TOMLDocument, "as_string", lossy_render)
+    with pytest.raises(StandardsError, match="cannot safely repair"):
+        Configuration.read(consumer).sync()
+    assert snapshot(consumer) == original

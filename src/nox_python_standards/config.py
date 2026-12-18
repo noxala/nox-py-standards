@@ -1,25 +1,28 @@
 # src/nox_python_standards/config.py
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from importlib import metadata, resources
 import json
-import os
 from pathlib import Path
-import tempfile
 import tomllib
 from typing import cast
 
 import tomlkit
-from tomlkit.items import Table
+from tomlkit.exceptions import TOMLKitError
+from tomlkit.items import AoT, Array, InlineTable
 
 from nox_python_standards.repository import (
     StandardsError,
     files,
     in_scope,
+    regular_file_mode,
+    replace_files,
     require_regular,
 )
 
+PROJECT = Path("pyproject.toml")
 SNAPSHOT = Path(".noxala/PYTHON_CONVENTIONS.md")
 _RESOURCE_ROOT = resources.files("nox_python_standards").joinpath("resources")
 
@@ -55,6 +58,15 @@ def strings(value: object) -> bool:
 def same(left: object, right: object) -> bool:
     if type(left) is not type(right):
         return False
+    if isinstance(left, dict):
+        first = cast(dict[str, object], left)
+        second = cast(dict[str, object], right)
+        return first.keys() == second.keys() and all(
+            same(value, second[key]) for key, value in first.items()
+        )
+    if isinstance(left, float):
+        # TOML permits NaN, which does not compare equal to itself.
+        return repr(left) == repr(right)
     if isinstance(left, list):
         a, b = cast(list[object], left), cast(list[object], right)
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
@@ -124,6 +136,36 @@ def shared_diagnostics(tool: dict[str, object]) -> list[str]:
     return problems
 
 
+def _set_shared(document: tomlkit.TOMLDocument, key: str, value: object) -> None:
+    parts = ["tool", *key.split(".")]
+    current = table(document, PROJECT.name)
+    for index, part in enumerate(parts):
+        if part not in current and isinstance(current, InlineTable):
+            # TOMLKit can omit separators when adding fields to an inline table.
+            name = ".".join(parts[:index])
+            raise StandardsError(
+                f"{PROJECT}: cannot add {part!r} to inline table {name}. "
+                f"Expand it into [{name}] with one setting per line and retry."
+            )
+        if index == len(parts) - 1:
+            old = current.get(part)
+            if isinstance(old, Array) and "#" in old.as_string():
+                raise StandardsError(
+                    f"{PROJECT}: replacing tool.{key} could discard array comments. "
+                    "Move comments above the setting and retry."
+                )
+            if isinstance(old, (dict, AoT)):
+                raise StandardsError(
+                    f"{PROJECT}: replace the table at tool.{key} with a value "
+                    "before syncing."
+                )
+            current[part] = value
+            return
+        if part not in current:
+            current[part] = tomlkit.table()
+        current = table(current[part], f"tool.{key}")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Configuration:
     root: Path
@@ -135,8 +177,8 @@ class Configuration:
 
     @classmethod
     def read(cls, root: Path) -> Configuration:
-        path = require_regular(root, Path("pyproject.toml"))
-        text = path.read_text(encoding="utf-8")
+        path = require_regular(root, PROJECT)
+        text = path.read_text(encoding="utf-8", newline="")
         try:
             data = cast(dict[str, object], tomllib.loads(text))
         except tomllib.TOMLDecodeError as exc:
@@ -233,54 +275,61 @@ class Configuration:
                 + "\nReview drift, then explicitly run nox-py-standards sync."
             )
 
-    def sync(self) -> None:
-        document = tomlkit.parse(self.text)
+    def _repaired_text(self) -> str:
+        # Compute the exact permitted result independently of the formatting library.
+        expected = deepcopy(self.data)
+        repairs: dict[str, object] = {}
         for key, value in policy().items():
-            existing: object = self.tool
-            for part in key.split("."):
-                existing = table(existing, f"tool.{key}").get(part)
-                if existing is None:
-                    break
-            if same(existing, value):
-                continue  # Keep existing array layout and comments byte-for-byte.
-            current = document
-            for part in ["tool", *key.split(".")[:-1]]:
-                if part not in current:
-                    current[part] = tomlkit.table()
-                child = current[part]
-                if not isinstance(child, Table):
-                    raise StandardsError(f"Cannot repair non-table tool.{key}")
-                current = child
-            current[key.split(".")[-1]] = value
-        rendered = tomlkit.dumps(document)
-        proposed = cast(dict[str, object], tomllib.loads(rendered))
-        proposed_tool = table(proposed["tool"], "tool")
-        validate_boundary(proposed_tool)
-        if shared_diagnostics(proposed_tool):
-            raise StandardsError("Rendered shared configuration failed validation")
-        # Preflight both destinations before writing either file.
-        for relative in (Path("pyproject.toml"), SNAPSHOT):
-            destination = self.root / relative
-            if destination.exists() or destination.is_symlink():
-                require_regular(self.root, relative)
-            if any(parent.is_symlink() for parent in destination.parents):
-                raise StandardsError(f"Refusing symlink path: {relative}")
-        atomic_write(self.root / "pyproject.toml", rendered.encode())
-        atomic_write(self.root / SNAPSHOT, resource("PYTHON_CONVENTIONS.md").encode())
+            *parents, name = key.split(".")
+            current = expected
+            for part in ["tool", *parents]:
+                current = table(current.setdefault(part, {}), f"tool.{key}")
+            if not same(current.get(name), value):
+                current[name] = value
+                repairs[key] = value
+        if not repairs:
+            return self.text
 
+        source = self.text.replace("\r\n", "\n")
+        crlf = source != self.text
+        if crlf and self.text.count("\r\n") != source.count("\n"):
+            raise StandardsError(
+                f"{PROJECT}: mixed line endings. Choose LF or CRLF before syncing."
+            )
+        guidance = (
+            f"{PROJECT}: cannot safely repair this TOML layout. "
+            "Expand inline tables and declare parent tables before children "
+            "(for example, [tool.ruff] before [tool.ruff.lint])."
+        )
+        try:
+            document = tomlkit.parse(source)
+            if document.as_string() != source:
+                raise StandardsError(guidance)
+            for key, value in repairs.items():
+                _set_shared(document, key, value)
+            rendered = document.as_string()
+            proposed = tomllib.loads(rendered)
+        except (TOMLKitError, ValueError) as exc:
+            raise StandardsError(f"{guidance} {exc}") from exc
+        if not same(expected, proposed):
+            raise StandardsError(guidance)
+        return rendered.replace("\n", "\r\n") if crlf else rendered
 
-def atomic_write(path: Path, contents: bytes) -> None:
-    if path.is_file() and path.read_bytes() == contents:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(contents)
-            output.flush()
-            os.fchmod(output.fileno(), mode)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    def sync(self) -> None:
+        rendered = self._repaired_text()
+        changes: dict[Path, tuple[bytes, int]] = {}
+        for relative, contents in (
+            (PROJECT, rendered.encode()),
+            (SNAPSHOT, resource("PYTHON_CONVENTIONS.md").encode()),
+        ):
+            path = self.root / relative
+            mode = regular_file_mode(self.root, relative)
+            existing_bytes = path.read_bytes() if mode is not None else None
+            if existing_bytes == contents:
+                continue
+            if relative == PROJECT and existing_bytes != self.text.encode():
+                raise StandardsError(
+                    f"{PROJECT} changed during sync. Review and retry."
+                )
+            changes[path] = (contents, mode if mode is not None else 0o644)
+        replace_files(changes)

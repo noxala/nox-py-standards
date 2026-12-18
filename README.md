@@ -51,14 +51,44 @@ sync. Ruff version changes require separate manual approval.
 - **`sync`** adopts shared settings and conventions, preserving local settings,
   comments, dependency pins, lockfiles and approval. It needs no Ruff/Pyright
   installation. Invalid TOML, unclassified overrides and competing configs block
-  writes. Repeated sync is byte-stable; each changed file is replaced atomically.
+  writes. A second sync leaves both files byte-identical.
 
 Run from any consumer subdirectory, or use `nox-py-standards --root /repo check`.
-`python -m nox_python_standards` exposes the same commands. Neither command installs
-dependencies. Repositories control their normal tool execution and environment.
+An explicit root must be the Git worktree root. Both commands and `nox-docs-check`
+preserve the exact Git path, including trailing whitespace. Quote paths in the
+shell. `python -m nox_python_standards` exposes the same commands. Neither command
+installs dependencies. Repositories control their normal tool execution and
+environment.
 
 From 0.1: `config check/sync` becomes `check/sync`; other commands are removed.
 `check` no longer runs source lint, formatting, headers, typing or tests.
+
+### What happens during sync
+
+If only `.noxala/PYTHON_CONVENTIONS.md` has drifted, sync leaves the original
+`pyproject.toml` bytes alone. For a TOML repair it keeps LF or CRLF endings and
+checks the rendered values against the original document with only the shared
+settings updated.
+
+- Leave comments above a shared array or after its closing bracket. If a changed
+  array has comments inside it, move them above the setting before retrying.
+- Sync can update existing inline fields. To add missing fields, expand an inline
+  table such as `ruff = { target-version = "py314" }` under `[tool]` into a
+  `[tool.ruff]` section with `target-version = "py314"` on its own line. If the
+  editor cannot preserve a child-first layout, declare the parent first.
+- A repair of a file with mixed LF and CRLF endings requires choosing one style
+  first. A matching file needs no conversion.
+
+For example, suppose both files have drifted and `.noxala` is read-only. Sync
+checks both destinations and their parent directories, reads the existing files
+and stages each change in its destination directory. If either file cannot be
+validated, read, written to a temporary file or closed, both originals remain
+intact. A matching snapshot only needs read access. Sync creates a missing
+`.noxala` directory as needed and refuses symlinks and non-regular destinations.
+
+Each replacement is atomic and keeps the existing file mode. The two replacements
+are separate. If the second replacement fails after the first succeeds, review
+the diff, resolve the error and rerun sync. Avoid concurrent edits during sync.
 
 ## Documentation checks
 
