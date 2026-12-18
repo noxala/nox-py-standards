@@ -4,9 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib import metadata, resources
 import json
-import os
 from pathlib import Path
-import tempfile
 import tomllib
 from typing import cast
 
@@ -17,9 +15,12 @@ from nox_python_standards.repository import (
     StandardsError,
     files,
     in_scope,
+    regular_file_mode,
+    replace_files,
     require_regular,
 )
 
+PROJECT = Path("pyproject.toml")
 SNAPSHOT = Path(".noxala/PYTHON_CONVENTIONS.md")
 _RESOURCE_ROOT = resources.files("nox_python_standards").joinpath("resources")
 
@@ -135,8 +136,8 @@ class Configuration:
 
     @classmethod
     def read(cls, root: Path) -> Configuration:
-        path = require_regular(root, Path("pyproject.toml"))
-        text = path.read_text(encoding="utf-8")
+        path = require_regular(root, PROJECT)
+        text = path.read_text(encoding="utf-8", newline="")
         try:
             data = cast(dict[str, object], tomllib.loads(text))
         except tomllib.TOMLDecodeError as exc:
@@ -258,29 +259,18 @@ class Configuration:
         validate_boundary(proposed_tool)
         if shared_diagnostics(proposed_tool):
             raise StandardsError("Rendered shared configuration failed validation")
-        # Preflight both destinations before writing either file.
-        for relative in (Path("pyproject.toml"), SNAPSHOT):
-            destination = self.root / relative
-            if destination.exists() or destination.is_symlink():
-                require_regular(self.root, relative)
-            if any(parent.is_symlink() for parent in destination.parents):
-                raise StandardsError(f"Refusing symlink path: {relative}")
-        atomic_write(self.root / "pyproject.toml", rendered.encode())
-        atomic_write(self.root / SNAPSHOT, resource("PYTHON_CONVENTIONS.md").encode())
-
-
-def atomic_write(path: Path, contents: bytes) -> None:
-    if path.is_file() and path.read_bytes() == contents:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(contents)
-            output.flush()
-            os.fchmod(output.fileno(), mode)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        changes: dict[Path, tuple[bytes, int]] = {}
+        for relative, contents in (
+            (PROJECT, rendered.encode()),
+            (SNAPSHOT, resource("PYTHON_CONVENTIONS.md").encode()),
+        ):
+            path = self.root / relative
+            mode = regular_file_mode(self.root, relative)
+            existing_bytes = path.read_bytes() if mode is not None else None
+            if relative == PROJECT and existing_bytes != self.text.encode():
+                raise StandardsError(
+                    f"{PROJECT} changed during sync. Review and retry."
+                )
+            if existing_bytes != contents:
+                changes[path] = (contents, mode if mode is not None else 0o644)
+        replace_files(changes)

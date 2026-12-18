@@ -1,8 +1,12 @@
 # src/nox_python_standards/repository.py
 from __future__ import annotations
 
+from contextlib import ExitStack
+import os
 from pathlib import Path
+import stat
 import subprocess
+import tempfile
 
 
 class StandardsError(RuntimeError):
@@ -45,10 +49,12 @@ def git(root: Path, *arguments: str) -> bytes:
 
 def project_root(explicit: Path | None) -> Path:
     location = Path.cwd() if explicit is None else explicit.resolve()
-    root = Path(git(location, "rev-parse", "--show-toplevel").decode().strip())
-    if explicit is not None and root.resolve() != location:
+    # The last LF terminates Git's record. Even a preceding LF can be filename data.
+    record = git(location, "rev-parse", "--show-toplevel")
+    root = Path(os.fsdecode(record.removesuffix(b"\n"))).resolve()
+    if explicit is not None and root != location:
         raise StandardsError("--root must name the consumer Git root")
-    return root.resolve()
+    return root
 
 
 def ignored(path: Path) -> bool:
@@ -61,23 +67,59 @@ def ignored(path: Path) -> bool:
 def files(root: Path) -> list[Path]:
     """Git supplies tracked and relevant untracked files without crawling vendors."""
     output = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    return sorted(
-        {
-            Path(p.decode())
-            for p in output.split(b"\0")
-            if p and not ignored(Path(p.decode()))
-        }
-    )
+    paths = (Path(os.fsdecode(name)) for name in output.split(b"\0") if name)
+    return sorted({path for path in paths if not ignored(path)})
 
 
 def in_scope(path: Path, sources: tuple[Path, ...]) -> bool:
     return any(path == source or source in path.parents for source in sources)
 
 
+def regular_file_mode(root: Path, relative: Path) -> int | None:
+    """Return None for a missing file, rejecting links and invalid ancestors."""
+    path = root
+    destination = root / relative
+    for part in relative.parts:
+        path /= part
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(mode):
+            raise StandardsError(f"Refusing symlink path: {relative}")
+        if path == destination:
+            if not stat.S_ISREG(mode):
+                raise StandardsError(f"Expected regular file: {relative}")
+            return stat.S_IMODE(mode)
+        if not stat.S_ISDIR(mode):
+            raise StandardsError(f"Expected directory {path} for {relative}")
+    raise StandardsError(f"Expected regular file: {relative}")
+
+
 def require_regular(root: Path, relative: Path) -> Path:
-    path = root / relative
-    if any(parent.is_symlink() for parent in [path, *path.parents] if parent != root):
-        raise StandardsError(f"Refusing symlink path: {relative}")
-    if not path.is_file():
+    if regular_file_mode(root, relative) is None:
         raise StandardsError(f"Expected regular file: {relative}")
-    return path
+    return root / relative
+
+
+def replace_files(changes: dict[Path, tuple[bytes, int]]) -> None:
+    """Finish all fallible staging before the first per-file atomic replacement."""
+    with ExitStack() as cleanup:
+        staged: dict[Path, Path] = {}
+        for path, (contents, mode) in changes.items():
+            try:
+                path.parent.mkdir(exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    dir=path.parent, prefix=f".{path.name}.", delete=False
+                ) as output:
+                    temporary = Path(output.name)
+                    cleanup.callback(temporary.unlink, missing_ok=True)
+                    output.write(contents)
+                    output.flush()
+                    os.fchmod(output.fileno(), mode)
+                staged[path] = temporary
+            except OSError as exc:
+                raise StandardsError(f"Cannot stage {path}: {exc}") from exc
+
+        for path, temporary in staged.items():
+            temporary.replace(path)
