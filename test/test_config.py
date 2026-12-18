@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 import pytest
 import tomlkit
@@ -147,6 +148,7 @@ def test_unclassified_or_malformed_config_never_syncs(
         ),
         ('root = "test"', 'root = "."'),
         ("line-length = 88", 'line-length = 88\nextend = "other.toml"'),
+        ("line-length = 88", 'line-length = 88\n"lint.select" = ["F"]'),
         (
             'typeCheckingMode = "strict"',
             'typeCheckingMode = "strict"\nextends = "base.json"',
@@ -166,6 +168,15 @@ def test_competing_root_configuration(consumer: Path, name: str) -> None:
     (consumer / name).write_text("")
     with pytest.raises(StandardsError, match=name):
         Configuration.read(consumer)
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_source_root_must_be_explicit(consumer: Path, blank: str) -> None:
+    replace(consumer, 'sources = ["src"]', f'sources = ["{blank}"]')
+    with pytest.raises(StandardsError, match="source path"):
+        Configuration.read(consumer)
+    replace(consumer, f'sources = ["{blank}"]', 'sources = ["."]')
+    Configuration.read(consumer).check()
 
 
 @pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pyproject.toml"])
@@ -199,6 +210,58 @@ def test_ignored_nested_config_still_cannot_shadow_source(consumer: Path) -> Non
     (consumer / "src/ruff.toml").write_text("")
     with pytest.raises(StandardsError, match=r"src/ruff\.toml"):
         Configuration.read(consumer)
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "expected"),
+    [
+        ("linked/app", "app/first.py", "linked/app"),
+        ("linked", "app/first.py", "linked"),
+        ("src", "app/first.py", "src/app/ruff.toml"),
+        ("src", "lib/first.py", "src/lib/ruff.toml"),
+        ("src", "libs/stub.pyi", "src/libs/ruff.toml"),
+        ("src", "notes/test.ipynb", "src/notes/ruff.toml"),
+    ],
+)
+def test_ruff_source_conflicts_stop_before_probes_or_repairs(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+    name: str,
+    expected: str,
+) -> None:
+    path = consumer / "src" / name
+    path.parent.mkdir()
+    path.write_text("")
+    if path.suffix == ".py":
+        subprocess.run(["git", "add", "--", str(path)], cwd=consumer, check=True)
+    (consumer / ".gitignore").write_text("ruff.toml\n")
+    (path.parent / "ruff.toml").write_text('[lint]\nextend-safe-fixes = ["RUF015"]\n')
+    if source.startswith("linked"):
+        (consumer / "linked").symlink_to("src", target_is_directory=True)
+    replace(consumer, 'sources = ["src"]', f'sources = ["{source}"]')
+    for command in ("check", "sync"):
+        if command == "sync":
+            replace(consumer, "line-length = 88", "line-length = 99")
+        before = snapshot(consumer)
+        assert main([command]) == 1
+        assert expected in capsys.readouterr().err
+        assert not version_tools.exists()
+        assert snapshot(consumer) == before
+
+
+def test_lib_guidance_is_in_the_shared_git_inventory(
+    consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    guide = consumer / "src/lib/AGENTS.md"
+    guide.parent.mkdir()
+    guide.write_text("[Missing](missing.md)\n")
+    subprocess.run(["git", "add", "--", str(guide)], cwd=consumer, check=True)
+    with (consumer / "pyproject.toml").open("a") as stream:
+        stream.write('\n[tool.nox-python-standards.docs]\ninclude = ["**/AGENTS.md"]\n')
+    assert docs_main(["--root", str(consumer)]) == 1
+    assert "src/lib/AGENTS.md has broken link" in capsys.readouterr().err
 
 
 def test_missing_shared_table_is_repairable(consumer: Path) -> None:

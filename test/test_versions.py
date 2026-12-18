@@ -247,6 +247,54 @@ def test_native_tools_read_checked_local_configuration(consumer: Path) -> None:
     assert '"rule": "reportAssignmentType"' in typed.stdout
 
 
+@pytest.mark.parametrize("directory", ["src/app", "src/lib", "src/libs", "linked/app"])
+def test_native_ruff_uses_the_root_policy_for_format_and_fix(
+    consumer: Path, directory: str
+) -> None:
+    if directory == "linked/app":
+        (consumer / "linked").symlink_to("src", target_is_directory=True)
+        replace(consumer, 'sources = ["src"]', 'sources = ["linked/app"]')
+    folder = consumer / directory
+    folder.mkdir()
+    (folder / "ruff.toml").write_text(
+        '[lint]\nselect = ["RUF015"]\nextend-safe-fixes = ["RUF015"]\n'
+    )
+    source = folder / "first.py"
+    source.write_text(
+        "from __future__ import annotations\n\n\n"
+        "def first(xs: list[int]) -> int:\n    return list(xs)[0]\n"
+    )
+    original = source.read_bytes()
+    with pytest.raises(StandardsError, match=r"symlink|nested Ruff"):
+        Configuration.read(consumer)
+    config = ("--config", "pyproject.toml", directory)
+    assert native(consumer, "ruff", "format", *config).returncode == 0
+    result = native(consumer, "ruff", "check", "--fix", *config)
+    assert result.returncode == 1
+    assert "RUF015" in result.stdout
+    assert source.read_bytes() == original
+    # Show the consequence of running the same command with implicit discovery.
+    assert native(consumer, "ruff", "check", "--fix", directory).returncode == 0
+    assert b"next(iter(xs))" in source.read_bytes()
+
+
+def test_first_sync_enforces_module_scope_imports(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nox-python-standards]\nsources = ["."]\ndependency-group = "dev"\n'
+        '[tool.ruff]\ntarget-version = "py314"\n'
+    )
+    (tmp_path / "example.py").write_text(
+        "from __future__ import annotations\n\n\n"
+        "def root(x: float) -> float:\n    import math\n\n    return math.sqrt(x)\n"
+    )
+    assert main(["--root", str(tmp_path), "sync"]) == 0
+    result = native(tmp_path, "ruff", "check", "--config", "pyproject.toml", ".")
+    assert result.returncode == 1
+    assert "PLC0415" in result.stdout
+    assert "example.py" in result.stdout
+
+
 def test_native_fix_approves_pt007_only_and_remains_idempotent(consumer: Path) -> None:
     source = consumer / "src/test_values.py"
     source.write_text(

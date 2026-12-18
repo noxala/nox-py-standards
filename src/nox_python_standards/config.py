@@ -17,6 +17,7 @@ from nox_python_standards.repository import (
     StandardsError,
     files,
     in_scope,
+    require_no_symlinks,
     require_regular,
 )
 
@@ -98,6 +99,10 @@ def validate_boundary(tool: dict[str, object]) -> None:
                 f"pyproject.toml: tool.{prefix}: unclassified override"
             )
         for key, item in sorted(table(value, f"tool.{prefix}").items()):
+            if "." in key:
+                raise StandardsError(
+                    f"pyproject.toml: tool.{prefix}.{key!r}: unclassified override"
+                )
             visit(item, f"{prefix}.{key}")
 
     for name in ("ruff", "pyright"):
@@ -155,13 +160,12 @@ class Configuration:
         sources: list[Path] = []
         for source in cast(list[str], source_values):
             candidate = Path(source)
-            if (
-                candidate.is_absolute()
-                or ".." in candidate.parts
-                or not (root / candidate).exists()
-                or not (root / candidate).resolve().is_relative_to(root)
-                or (root / candidate).is_symlink()
-            ):
+            if not source.strip() or candidate.is_absolute() or ".." in candidate.parts:
+                raise StandardsError(f"Invalid consumer source path: {source!r}")
+            # Git lists the real directory, so a symlink in any component would
+            # prevent lexical scope matching from finding its Ruff configuration.
+            path = require_no_symlinks(root, candidate)
+            if not path.exists() or not path.resolve().is_relative_to(root):
                 raise StandardsError(f"Invalid consumer source path: {source!r}")
             sources.append(candidate)
         group = settings.get("dependency-group")
@@ -189,7 +193,8 @@ class Configuration:
         python_files = [
             path
             for path in discovered
-            if path.suffix in {".py", ".pyi"} and in_scope(path, self.sources)
+            if path.name.endswith((".py", ".pyi", ".ipynb"))
+            and in_scope(path, self.sources)
         ]
         # Check ancestors too: an ignored config can still shadow a tracked source.
         directories = {parent for path in python_files for parent in path.parents}
@@ -266,11 +271,9 @@ class Configuration:
         rendered = self._synced_toml()
         # Preflight both destinations before writing either file.
         for relative in (Path("pyproject.toml"), SNAPSHOT):
-            destination = self.root / relative
-            if destination.exists() or destination.is_symlink():
-                require_regular(self.root, relative)
-            if any(parent.is_symlink() for parent in destination.parents):
-                raise StandardsError(f"Refusing symlink path: {relative}")
+            destination = require_no_symlinks(self.root, relative)
+            if destination.exists() and not destination.is_file():
+                raise StandardsError(f"Expected regular file: {relative}")
         _replace_changed_files(
             {
                 self.root / "pyproject.toml": rendered.encode(),

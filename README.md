@@ -98,15 +98,17 @@ that explain why two similar commands exist.
 ## Native fix policy
 
 Checked Ruff settings enforce its exact version and approve PT007 via
-`extend-safe-fixes = ["PT007"]`; other unsafe fixes remain disabled. Keep repair
-recipes local, for example:
+`extend-safe-fixes = ["PT007"]`; other unsafe fixes remain disabled. If one policy
+applies throughout a repository, run from its root and name the configuration
+explicitly. Set `tool.ruff.target-version` locally (for example `"py314"` for
+Python 3.14). Adjust the paths below to match the consumer's `sources`.
 
 ```make
 ruff:
 	uv run --locked nox-py-standards check
-	uv run --locked ruff format .
-	uv run --locked ruff check --fix .
-	uv run --locked ruff format .
+	uv run --locked ruff format --config pyproject.toml src test
+	uv run --locked ruff check --config pyproject.toml --fix src test
+	uv run --locked ruff format --config pyproject.toml src test
 ```
 
 Repeat until stable. CLI flags can override settings; review and test recipes
@@ -126,6 +128,13 @@ owns generated first-party lists. Unrelated tables are preserved.
 
 Unclassified overrides, inheritance, root `ruff.toml`, `.ruff.toml` or
 `pyrightconfig.json`, and nested Ruff configs affecting scoped Git sources fail.
+Use repository-relative source paths without symlink components, or `"."` for
+the entire worktree. For example, if `linked` points to `src`, use `src/app`
+so Git's file names match the configured scope. Discovery covers Python files,
+stubs and notebooks, including those under `lib` and `libs`. Keep native paths and
+exclusions aligned with the [Git inventory](src/nox_python_standards/repository.py).
+For example, exclude vendored code in Ruff when running on a tree containing
+`vendor` directories.
 
 Policy originated in [COMO](https://github.com/noxala/como/tree/da28acec147d114270ba4524f51a47a5afb2515e);
 this package has no consumer dependency.

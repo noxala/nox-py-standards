@@ -24,8 +24,6 @@ IGNORED_DIRS = frozenset(
         "build",
         "dist",
         "htmlcov",
-        "lib",
-        "libs",
         "node_modules",
         "site-packages",
         "third_party",
@@ -72,10 +70,17 @@ def in_scope(path: Path, sources: tuple[Path, ...]) -> bool:
     return any(path == source or source in path.parents for source in sources)
 
 
+def require_no_symlinks(root: Path, relative: Path) -> Path:
+    path = root
+    for part in relative.parts:
+        path /= part
+        if path.is_symlink():
+            raise StandardsError(f"Refusing symlink path: {relative}")
+    return path
+
+
 def require_regular(root: Path, relative: Path) -> Path:
-    path = root / relative
-    if any(parent.is_symlink() for parent in [path, *path.parents] if parent != root):
-        raise StandardsError(f"Refusing symlink path: {relative}")
+    path = require_no_symlinks(root, relative)
     if not path.is_file():
         raise StandardsError(f"Expected regular file: {relative}")
     return path
