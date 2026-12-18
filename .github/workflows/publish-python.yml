@@ -136,7 +136,7 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
-          uv build --no-sources --out-dir dist --clear
+          uv build --python 3.14.10 --no-sources --out-dir dist --clear
           # Setuptools sdists retain filesystem times/ownership. Canonicalize
           # archive metadata with standard GNU tools so retries have identical bytes.
           archive_dir=$(mktemp -d)

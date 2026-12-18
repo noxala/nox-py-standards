@@ -144,11 +144,18 @@ uv run --locked python tools/verify_distribution.py
 ```
 
 [CI](.github/workflows/ci.yml) runs on Linux/macOS. Distribution verification
-rebuilds from sdist and tests an isolated, non-editable installation, including
-sync without tools and check with missing/present tools.
+checks the wheel and sdist metadata against `pyproject.toml`, verifies the wheel
+generator matches the setuptools pin and requires a byte-identical wheel when
+rebuilt from the sdist. It checks both commands' exact `--version` output in each
+non-editable installation and exercises sync without tools and check with
+missing/present tools.
 
-Repository administrators should enable auto-merge and require `quality (Linux)`
-and `quality (macOS)`.
+Require `ci-gate` before merging. On pull requests it requires both quality jobs
+and the [read-only release detector](.github/workflows/detect-release.yml).
+The detector compares the base commit to the proposed merge. A change to the
+description alone leaves its tag output empty. A version change selects the tag
+for the proposed commit. Neither case can create tags, dispatch a workflow or
+publish from the PR.
 
 ## Publishing
 
@@ -174,13 +181,42 @@ rerun its **Automatic package release** run to retry a failed dispatch. Existing
 tags must resolve to the same commit and are never moved. Existing draft releases
 fail for explicit reconciliation. An unchanged version creates no release.
 
-For each release, update `project.version` and this installation example, run
-`uv lock`, and merge through the required checks. [Release assets](.github/workflows/publish.yml)
+### Test a release change
+
+PRs and automatic releases use uv 0.13.6 and Python 3.14.10 with the locked
+`release` dependency group. The [detector](tools/detect_release.py) reads Git
+objects, so use committed changes for a local rehearsal. From a temporary clone,
+update `project.version` and the installation example, run `uv lock`, commit
+locally and run the [full checks](#ci-and-package-development). Leave test
+expectations unchanged. These commands compare the two commits without publishing.
+
+```sh
+uv python install 3.14.10
+uv run --locked --isolated --only-group release --python 3.14.10 \
+  python tools/detect_release.py "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)"
+```
+
+Expect `tag=v<version>` for a bump. Use a normalized Python package version.
+A rename, invalid version or missing input fails the check.
+
+### Publish and retry
+
+For the actual release, merge the reviewed version, example and lockfile through
+the required checks. [Release assets](.github/workflows/publish.yml)
 calls the [private publisher](.github/workflows/publish-python.yml) from protected
 `master`. It resolves the exact tagged commit, requires merged source and a matching
 package name/version, reruns Linux/macOS quality checks, then builds distributions.
 Only after validation does it authenticate through Google workload federation and
 upload. It also attaches the wheel, sdist and `SHA256SUMS` to the GitHub release.
+
+Future releases pin `setuptools==84.2.1` in `[build-system].requires`. uv builds
+in isolation, so the development lockfile alone cannot fix the wheel generator.
+A different generator can change the wheel digest even when the package code
+is identical. When changing the builder, run the publisher's **Build wheel and
+source distribution** step on Linux in two clean checkouts of the same commit
+with the pinned uv and Python. Compare the wheel, normalized sdist and
+`SHA256SUMS` byte for byte before merging. Older tags retain their own build
+requirements.
 
 The `v0.4.3` release assets are `nox_py_standards-0.4.3-py3-none-any.whl` and
 `nox_py_standards-0.4.3.tar.gz`. For an existing tag of the renamed distribution, run

@@ -65,13 +65,25 @@ jobs:
       - name: Verify wheel and sdist isolation
         run: uv run --locked python tools/verify_distribution.py
 
+  release-check:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/detect-release.yml
+    with:
+      before: ${{ github.event.pull_request.base.sha }}
+      after: ${{ github.sha }}
+
   ci-gate:
     if: always()
-    needs: [quality]
+    needs: [quality, release-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require all quality checks
         env:
           QUALITY_RESULT: ${{ needs.quality.result }}
-        run: test "$QUALITY_RESULT" = success
+          RELEASE_RESULT: ${{ needs.release-check.result }}
+        run: |
+          test "$QUALITY_RESULT" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test "$RELEASE_RESULT" = success
+          fi
