@@ -184,12 +184,18 @@ under `[tool.ruff]` creates a single unknown name. Keep file globs such as
 ### Source scope
 
 Declare existing, nonblank, Git-root-relative paths in `sources`. Use `"."`
-for the whole checkout. If `linked` points to `src`, use `src/app` to match
-the paths Git records. Both commands reject symlinks anywhere in a configured
-source path, including `linked` and `linked/app`.
+for the whole checkout. Both commands reject symlinks anywhere in a configured
+source path. If `linked` points to `src`, use `src/app` instead of `linked/app`.
+Match the spelling in `git ls-files`. If Git records `src/App/first.py`, a
+case-insensitive checkout can open `src/app` but the standards gate requires
+`src/App`. Stage any intended case-only rename so Git records it too. On a
+case-sensitive filesystem, separate `App` and `app` directories stay independent.
 
-For tracked and nonignored untracked `.py`, `.pyi` and `.ipynb` files in scope,
-both commands check each ancestor for `ruff.toml`, `.ruff.toml` or a
+Directory sources cover `.py`, `.pyi` and `.ipynb` files. Ruff also accepts
+individual files such as the extensionless script `tools/rebuild`. List that
+file explicitly in `sources` if you pass it directly to Ruff. For either form,
+both commands check tracked and nonignored untracked files in the Git inventory.
+They inspect each ancestor for `ruff.toml`, `.ruff.toml` or a
 `pyproject.toml` with Ruff settings. Even a Git-ignored configuration can
 change how Ruff treats a tracked file. Ordinary `lib` and `libs` directories
 participate in both source discovery and documentation selection.

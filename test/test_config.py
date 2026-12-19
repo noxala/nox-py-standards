@@ -236,6 +236,104 @@ def test_sources_require_real_paths_even_inside_the_worktree(
     assert main(["check"]) == 0
 
 
+@pytest.mark.parametrize(
+    ("declared", "recorded"),
+    [("src/app", "src/App"), ("src/App/FIRST.py", "src/App/first.py")],
+)
+def test_case_alias_of_git_source_is_rejected_before_probes_or_repairs(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    declared: str,
+    recorded: str,
+) -> None:
+    folder = consumer / "src/App"
+    folder.mkdir()
+    (folder / "first.py").touch()
+    subprocess.run(["git", "config", "core.ignoreCase", "true"], check=True)
+    subprocess.run(["git", "add", "src/App/first.py"], check=True)
+    (consumer / ".gitignore").write_text("ruff.toml\n")
+    (folder / "ruff.toml").touch()
+    alias = consumer / declared
+    if alias.exists():
+        # A case-insensitive checkout accepts the alias without a rename.
+        assert alias.samefile(consumer / recorded)
+    else:
+        # A case-only rename can leave the old spelling in the Git index.
+        (consumer / recorded).rename(alias)
+    assert subprocess.check_output(["git", "ls-files"]) == b"src/App/first.py\n"
+    replace(consumer, 'sources = ["src"]', f'sources = ["{declared}"]')
+    _assert_blocked(consumer, version_tools, capsys, f"{declared!r} differs from Git")
+    replace(consumer, "line-length = 88", "line-length = 120")
+    (consumer / SNAPSHOT).write_text("old")
+    _assert_blocked(consumer, version_tools, capsys, repr(recorded))
+
+
+def test_case_only_rename_below_source_cannot_hide_a_config(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run(["git", "config", "core.ignoreCase", "true"], check=True)
+    folder = consumer / "src/App"
+    folder.mkdir()
+    (folder / "first.py").touch()
+    subprocess.run(["git", "add", "src/App/first.py"], check=True)
+    # Use two steps so the rename also changes the spelling on macOS.
+    renamed = folder.rename(consumer / "src/tmp").rename(consumer / "src/app")
+    (renamed / "ruff.toml").touch()
+    (consumer / ".gitignore").write_text("ruff.toml\nsrc/OTHER/\n")
+    other = consumer / "src/other"
+    other.mkdir()
+    (other / "ignored.py").touch()
+    (other / "ruff.toml").touch()
+    _assert_blocked(consumer, version_tools, capsys, "Conflicting nested Ruff")
+    (renamed / "ruff.toml").unlink()
+    assert main(["check"]) == 0
+
+
+def test_distinct_case_sensitive_source_directories_stay_separate(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    upper = consumer / "src/App"
+    lower = consumer / "src/app"
+    upper.mkdir()
+    if lower.exists():
+        pytest.skip("Requires case-sensitive siblings")
+    lower.mkdir()
+    for directory in (upper, lower):
+        (directory / "first.py").touch()
+    subprocess.run(["git", "add", "src/App/first.py", "src/app/first.py"], check=True)
+    (upper / "ruff.toml").touch()
+    replace(consumer, 'sources = ["src"]', 'sources = ["src/app"]')
+    Configuration.read(consumer).check()
+    assert main(["sync"]) == 0
+    replace(consumer, 'sources = ["src/app"]', 'sources = ["src/App"]')
+    _assert_blocked(consumer, version_tools, capsys, "src/App/ruff.toml")
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+@pytest.mark.parametrize("filename", ["first", "first.custom"])
+def test_explicit_files_use_ruff_discovery_regardless_of_extension(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    tracked: bool,
+    filename: str,
+) -> None:
+    folder = consumer / "src/app"
+    folder.mkdir()
+    script = folder / filename
+    script.write_text("#!/usr/bin/env python3\n")
+    if tracked:
+        subprocess.run(["git", "add", str(script)], check=True)
+    config = folder / "ruff.toml"
+    config.touch()
+    Configuration.read(consumer).check()
+    replace(consumer, 'sources = ["src"]', f'sources = ["src", "src/app/{filename}"]')
+    _assert_blocked(consumer, version_tools, capsys, "src/app/ruff.toml")
+    config.unlink()
+    assert main(["check"]) == 0
+
+
 @pytest.mark.parametrize("source", ["", "   ", "../src", "/"])
 def test_invalid_sources_do_not_expand_scope_or_permit_repairs(
     consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str], source: str

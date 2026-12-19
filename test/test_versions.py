@@ -288,17 +288,19 @@ def test_synced_consumer_enforces_module_imports_with_root_recipe(
     assert vendor.read_bytes() == b"skip=undefined_name\n"
 
 
-@pytest.mark.parametrize("target", ["src/app", "src/lib", "src/libs", "linked/app"])
+@pytest.mark.parametrize(
+    "target", ["src/app", "src/lib", "src/libs", "linked/app", "src/app/first"]
+)
 def test_root_config_prevents_nested_unsafe_fix(consumer: Path, target: str) -> None:
     (consumer / "linked").symlink_to("src", target_is_directory=True)
-    folder = consumer / "src" / Path(target).name
-    folder.mkdir()
-    (folder / "ruff.toml").write_text(
+    path = consumer / target
+    source = path if path.name == "first" else path / "first.py"
+    source.parent.mkdir()
+    (source.parent / "ruff.toml").write_text(
         '[lint]\nselect = ["RUF015"]\nextend-safe-fixes = ["RUF015"]\n'
     )
-    source = folder / "first.py"
     original = (
-        b"from __future__ import annotations\n\n\n"
+        b"#!/usr/bin/env python3\nfrom __future__ import annotations\n\n\n"
         b"def first(xs: list[int]) -> int:\n    return list(xs)[0]\n"
     )
     source.write_bytes(original)

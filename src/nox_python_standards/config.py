@@ -15,11 +15,10 @@ from tomlkit.items import AoT, Array, InlineTable, String
 
 from nox_python_standards.repository import (
     StandardsError,
-    files,
-    in_scope,
     regular_file_mode,
     replace_files,
     require_regular,
+    scoped_files,
 )
 
 PROJECT = Path("pyproject.toml")
@@ -251,13 +250,9 @@ class Configuration:
         for name in ("ruff.toml", ".ruff.toml", "pyrightconfig.json"):
             if (self.root / name).exists() or (self.root / name).is_symlink():
                 raise StandardsError(f"Conflicting native configuration: {name}")
-        discovered = files(self.root)
-        python_files = [
-            path
-            for path in discovered
-            if path.name.endswith((".py", ".pyi", ".ipynb"))
-            and in_scope(path, self.sources)
-        ]
+        python_files = scoped_files(
+            self.root, self.sources, suffixes=(".py", ".pyi", ".ipynb")
+        )
         # Check ancestors too: an ignored config can still shadow a tracked source.
         directories = {parent for path in python_files for parent in path.parents}
         for directory in sorted(directories - {Path(".")}):
