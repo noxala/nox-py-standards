@@ -134,29 +134,38 @@ def _parse_link_destination(
     )
 
 
-def markdown_links(
-    text: str, *, reference_context: str | None = None
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarkdownLinks:
+    links: tuple[LocalLink, ...]
+    errors: tuple[str, ...]
+    references: dict[str, str]
+
+    @classmethod
+    def create(cls, text: str) -> MarkdownLinks:
+        """Read link occurrences and the definitions used by this document's cells."""
+        clean = without_fenced_code(text)
+        visible = _without_code_spans(clean)
+        references: dict[str, str] = {}
+        for match in _REFERENCE_DEFINITION_RE.finditer(visible):
+            label = clean[match.start(1) : match.end(1)]
+            raw_destination = clean[match.start(2) : match.end(2)]
+            references.setdefault(_normalize_reference_label(label), raw_destination)
+        visible = _REFERENCE_DEFINITION_RE.sub(
+            lambda match: _blank(match.group()), visible
+        )
+        links, errors = _read_links(clean, visible, references)
+        return cls(links=links, errors=errors, references=references)
+
+    def in_cell(self, text: str) -> tuple[LocalLink, ...]:
+        links, _ = _read_links(text, _without_code_spans(text), self.references)
+        return links
+
+
+def _read_links(
+    text: str, visible: str, references: dict[str, str]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
-    """Resolve supported link occurrences; definitions alone are not navigation."""
-    text_without_fences = without_fenced_code(text)
-    visible = _without_code_spans(text_without_fences)
     links: list[LocalLink] = []
     errors: list[str] = []
-    definitions: dict[str, str] = {}
-
-    definition_text = (
-        text_without_fences
-        if reference_context is None
-        else without_fenced_code(reference_context)
-    )
-    definition_visible = (
-        visible if reference_context is None else _without_code_spans(definition_text)
-    )
-    for match in _REFERENCE_DEFINITION_RE.finditer(definition_visible):
-        label = definition_text[match.start(1) : match.end(1)]
-        raw_destination = definition_text[match.start(2) : match.end(2)]
-        definitions.setdefault(_normalize_reference_label(label), raw_destination)
-    visible = _REFERENCE_DEFINITION_RE.sub(lambda match: _blank(match.group()), visible)
 
     for match in _LINK_RE.finditer(visible):
         if _is_escaped(visible, match.start()) or re.search(
@@ -165,11 +174,11 @@ def markdown_links(
             continue
         prefix = ""
         if match.group(2) is not None:
-            raw_destination = text_without_fences[match.start(2) : match.end(2)]
+            raw_destination = text[match.start(2) : match.end(2)]
         else:
             group = 3 if match.group(3) else 1
-            label = text_without_fences[match.start(group) : match.end(group)]
-            destination = definitions.get(_normalize_reference_label(label))
+            label = text[match.start(group) : match.end(group)]
+            destination = references.get(_normalize_reference_label(label))
             if destination is None:
                 errors.append(f"undefined link reference: [{label}]")
                 continue

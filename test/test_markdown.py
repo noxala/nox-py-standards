@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from nox_python_standards.markdown import markdown_links, markdown_tables
+from nox_python_standards.markdown import LocalLink, MarkdownLinks, markdown_tables
+
+
+def markdown_links(text: str) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
+    parsed = MarkdownLinks.create(text)
+    return parsed.links, parsed.errors
 
 
 @pytest.mark.parametrize(
@@ -112,17 +117,15 @@ def test_backticks_cannot_hide_navigation_in_another_paragraph() -> None:
 
 
 def test_link_fragments_resolve_references_in_the_full_document_context() -> None:
-    links, errors = markdown_links(
-        "[Guide][route]", reference_context="[route]: guide.md#details"
-    )
-    assert not errors
+    parsed = MarkdownLinks.create("[route]: guide.md#details")
+    links = parsed.in_cell("[Guide][route]")
     assert [link.destination for link in links] == ["guide.md#details"]
 
 
 @pytest.mark.parametrize("syntax", ["![Guide](guide.md)", "![Guide][route]"])
 def test_images_are_distinguished_from_navigation(syntax: str) -> None:
-    links, errors = markdown_links(syntax, reference_context="[route]: guide.md")
-    assert not errors
+    parsed = MarkdownLinks.create("[route]: guide.md")
+    links = parsed.in_cell(syntax)
     assert links[0].is_image
 
 

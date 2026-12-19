@@ -274,6 +274,8 @@ def test_catalog_requires_focused_documents_to_be_discoverable(tmp_path: Path) -
         "`[Persistence][ref]`\n[ref]: architecture/persistence.md",
         "```md\n[Persistence](architecture/persistence.md)\n```",
         "~~~md\n[Persistence](architecture/persistence.md)\n~~~",
+        "![Persistence](architecture/persistence.md)",
+        "[Persistence](architecture/persistence.md#absent)",
     ],
 )
 def test_catalog_requires_rendered_links(tmp_path: Path, replacement: str) -> None:
@@ -305,11 +307,15 @@ def test_catalog_accepts_rendered_reference_links(tmp_path: Path, usage: str) ->
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_unused_reference_cannot_index_a_cataloged_subtree(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "route",
+    ["[unused]: 0001-old-decision.md", "![Decision](0001-old-decision.md)"],
+)
+def test_subtree_index_requires_a_navigable_link(tmp_path: Path, route: str) -> None:
     _write_valid_repository(tmp_path)
     _write(
         tmp_path / "docs/adr/README.md",
-        "# ADRs\n\n[unused]: 0001-old-decision.md\n",
+        f"# ADRs\n\n{route}\n",
     )
     result = _run_checker(tmp_path)
     assert result.returncode == 1
@@ -749,12 +755,47 @@ def test_router_link_requirement_applies_to_later_rows(
     path = navigable_repository / "ARCHITECTURE.md"
     path.write_text(
         path.read_text().replace(
-            "[guide](docs/architecture/persistence.md)", "Guide pending"
+            "| Persistence | [guide](docs/architecture/persistence.md) | "
+            "`db_models/` |",
+            "Persistence | Guide pending | `db_models/`",
         )
     )
     result = _run_checker(navigable_repository)
     assert result.returncode == 1
     assert "row 2 column 'Read' must contain" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("body", "diagnostic"),
+    [
+        ("Task | Read\nA | Read next\n", "and a delimiter row"),
+        ("Task | Read\n--- | ---\n", "has no task rows"),
+        ("Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\n", None),
+        (
+            "Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\n\n"
+            "Task | Read\n--- | ---\nB | Pending\n",
+            "table 2 row 1 column 'Read' must contain",
+        ),
+    ],
+)
+def test_router_tables_use_the_configured_shape(
+    tmp_path: Path, body: str, diagnostic: str | None
+) -> None:
+    _write_valid_repository(tmp_path)
+    _write(
+        tmp_path / "pyproject.toml",
+        _COMO_POLICY.replace(
+            'columns = ["Task", "Read", "Implementation authority"]',
+            'columns = ["Task", "Read"]\nlink-columns = ["Read"]',
+        ),
+    )
+    _write(tmp_path / "ARCHITECTURE.md", f"# Architecture\n\n## Task router\n\n{body}")
+    result = _run_checker(tmp_path)
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert diagnostic in result.stderr
 
 
 def test_router_source_tokens_support_file_symbols(navigable_repository: Path) -> None:
