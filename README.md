@@ -46,8 +46,7 @@ sync. Ruff version changes require separate manual approval.
 
 - **`check`** verifies shared settings, ownership, conventions, config discovery,
   exact tool pins, manual Ruff approval and active tool versions. It is read-only;
-  tool calls are limited to `--version` probes. Node must exist before probing
-  Pyright; the probe selects its bundled pinned release without downloading tools.
+  tool calls are limited to `--version` probes. Each probe has a ten-second timeout.
 - **`sync`** adopts shared settings and conventions, preserving local settings,
   comments, dependency pins, lockfiles and approval. It needs no Ruff/Pyright
   installation. Invalid TOML, unclassified overrides and competing configs block
@@ -62,6 +61,31 @@ environment.
 
 From 0.1: `config check/sync` becomes `check/sync`; other commands are removed.
 `check` no longer runs source lint, formatting, headers, typing or tests.
+
+### Offline version checks
+
+Use the locked Python Pyright wheel in a standard Linux or macOS virtual
+environment and install Node.js on PATH. The check uses the first Ruff, Pyright
+and Node on the caller's PATH. For example, if `../bin` supplies Node when you
+run from `src/`, the Pyright process still sees that same directory when it
+starts at the Git root. The same rule applies with `--root`.
+
+Suppose the project pins Pyright 1.1.411 but PATH selects 1.1.410. Even if
+1.1.411 is cached, the check reports the installed launcher's version and
+fails. The probe ignores forced version and Pylance overrides, suppresses
+update checks and uses only the wheel's bundled JavaScript. It checks for
+Node and the bundle for the Python version recorded in the selected launcher's
+`pyvenv.cfg`. A leftover bundle from an older Python installation cannot
+satisfy this check.
+No npm installation, nodeenv setup or cache download is needed or attempted.
+Fix PATH or reinstall the locked development tools before retrying.
+
+This guarantee assumes the standard wheel launcher and a working Node
+executable. Custom wrappers that install tools or change PATH are outside
+the contract. The probe clears `PYTHONPATH`, `NODE_OPTIONS` and `NODE_V8_COVERAGE`
+in its child processes. For example, running with `--root` cannot redirect a
+relative Node preload or coverage directory into the checkout. Run native
+Pyright separately to check types and verify which files it analyzes.
 
 ### What happens during sync
 
