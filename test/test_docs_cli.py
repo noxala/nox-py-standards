@@ -113,13 +113,13 @@ def test_external_urls_and_fenced_examples_are_not_fetched(docs_consumer: Path) 
 def test_encoded_paths_reference_links_and_non_markdown_fragments(
     docs_consumer: Path,
 ) -> None:
-    _write(docs_consumer, "docs/with space.md", "# Déjà vu\n")
+    _write(docs_consumer, "docs/with space.md", "# Déjà vu <!-- heading note -->\n")
     _write(docs_consumer, "src/example.py", "VALUE = 1\n")
     _write(
         docs_consumer,
         "AGENTS.md",
         "# Guide\n[Space](docs/with%20space.md#d%C3%A9j%C3%A0-vu)\n"
-        "[Code](src/example.py#L1)\n[Guide][Details]\n"
+        "[Code](src/example.py#L1)\n[Guide][Details]\n\n"
         '[Details]: docs/GUIDE.md#details-1 "Title"\n'
         "[details][]\n",
     )
@@ -129,6 +129,62 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
 def test_local_image_links_are_checked(docs_consumer: Path) -> None:
     _write(docs_consumer, "README.md", "# Package\n![Missing](missing.png)\n")
     assert main([]) == 1
+
+
+def test_encoded_hash_preserves_filename_and_cannot_satisfy_heading(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = docs_consumer / "pyproject.toml"
+    with config.open("a") as stream:
+        stream.write(
+            '\n[[tool.nox-python-standards.docs.navigation]]\npath = "AGENTS.md"\n'
+            'targets = ["docs/GUIDE.md#details", "docs/with%23hash.md"]\n'
+        )
+    _write(docs_consumer, "docs/with#hash.md", "# Hash\n")
+    _write(docs_consumer, "docs/GUIDE.md#details", "# Literal filename\n")
+    guide = "# Guide\n[Heading](docs/GUIDE.md#details)\n[Hash](docs/with%23hash.md)\n"
+    _write(docs_consumer, "AGENTS.md", guide)
+    assert main([]) == 0
+    capsys.readouterr()
+    _write(
+        docs_consumer,
+        "AGENTS.md",
+        guide.replace("GUIDE.md#details", "GUIDE.md%23details"),
+    )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "requires a navigation link to docs/GUIDE.md#details" in error
+    assert "broken link" not in error
+
+
+@pytest.mark.parametrize("from_policy", [False, True])
+@pytest.mark.parametrize(
+    ("escape", "reason"), [("%00", "contains a NUL byte"), ("%FF", "must encode UTF-8")]
+)
+def test_invalid_link_bytes_fail_without_a_traceback(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    from_policy: bool,
+    escape: str,
+    reason: str,
+) -> None:
+    destination = f"docs/{escape}.md"
+    if from_policy:
+        config = docs_consumer / "pyproject.toml"
+        with config.open("a") as stream:
+            stream.write(
+                '\n[[tool.nox-python-standards.docs.navigation]]\npath = "AGENTS.md"\n'
+                f'targets = ["{destination}"]\n'
+            )
+    else:
+        _write(docs_consumer, "AGENTS.md", f"# Guide\n[Invalid]({destination})\n")
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert destination in error
+    assert reason in error
+    assert "Traceback" not in error
+    assert _snapshot(docs_consumer) == before
 
 
 def test_parent_and_symlink_escapes_are_rejected(

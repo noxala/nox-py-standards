@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 import tomllib
 from typing import cast
-from urllib.parse import unquote
 
+from nox_python_standards.markdown import decode_link_component
 from nox_python_standards.repository import StandardsError, require_regular
 
 _PREFIX = "tool.nox-python-standards.docs"
@@ -56,6 +56,7 @@ def _path(value: object, label: str, *, glob: bool = False) -> str:
     path = Path(value)
     if (
         path.is_absolute()
+        or "\x00" in value
         or ".." in path.parts
         or "\\" in value
         or (not glob and any(character in value for character in "*?[]"))
@@ -222,11 +223,15 @@ class NavigationTarget:
 
     @classmethod
     def create(cls, value: str, label: str) -> NavigationTarget:
-        decoded = unquote(value)
-        path, separator, fragment = decoded.partition("#")
+        path, separator, fragment = value.partition("#")
+        try:
+            path = decode_link_component(path)
+            fragment = decode_link_component(fragment)
+        except ValueError as exc:
+            raise StandardsError(f"{label}: invalid target {value!r}: {exc}") from exc
         if (
-            "?" in decoded
-            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", decoded)
+            "?" in value
+            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value)
             or (separator and not fragment.strip())
         ):
             raise StandardsError(

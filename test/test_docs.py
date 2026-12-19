@@ -276,6 +276,8 @@ def test_catalog_requires_focused_documents_to_be_discoverable(tmp_path: Path) -
         "~~~md\n[Persistence](architecture/persistence.md)\n~~~",
         "![Persistence](architecture/persistence.md)",
         "[Persistence](architecture/persistence.md#absent)",
+        "<!-- [Persistence](architecture/persistence.md) -->",
+        "[Persistence][route]\n[route]: architecture/persistence.md",
     ],
 )
 def test_catalog_requires_rendered_links(tmp_path: Path, replacement: str) -> None:
@@ -539,6 +541,7 @@ def test_navigation_requires_every_configured_entry_link(
         "[directory](docs/workflows/)",
         "![workflow](docs/workflows/example.md)",
         "[workflow](docs/workflows/example.md#absent)",
+        "<!-- [workflow](docs/workflows/example.md) -->",
     ],
 )
 def test_router_requires_a_real_document_link_in_each_configured_column(
@@ -682,7 +685,13 @@ def test_required_fragment_cannot_be_substituted_with_a_different_link(
 
 
 @pytest.mark.parametrize(
-    "route", ["[domain]: ../DOMAIN.md#domain", "![Domain](../DOMAIN.md#domain)"]
+    "route",
+    [
+        "[domain]: ../DOMAIN.md#domain",
+        "![Domain](../DOMAIN.md#domain)",
+        "<!-- [Domain](../DOMAIN.md#domain) -->",
+        "[Domain][route]\n[route]: ../DOMAIN.md#domain",
+    ],
 )
 def test_definitions_and_images_cannot_satisfy_required_navigation(
     navigable_repository: Path, route: str
@@ -775,6 +784,10 @@ def test_router_link_requirement_applies_to_later_rows(
             "Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\n\n"
             "Task | Read\n--- | ---\nB | Pending\n",
             "table 2 row 1 column 'Read' must contain",
+        ),
+        (
+            "Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\nB\n",
+            "row 2 contains missing or extra cells",
         ),
     ],
 )

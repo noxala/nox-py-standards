@@ -21,6 +21,9 @@ def markdown_links(text: str) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
         "[A `code` label][route]",
         "[A `code` label](docs/GUIDE.md#details)",
         "[A multiline\nlabel][route]",
+        "[Guide](<docs/GUIDE.md#details> 'Title')",
+        '[Guide](docs/GUIDE.md#details "Title (example)")',
+        "[Guide](docs/GUIDE.md#details (Title))",
     ],
 )
 def test_rendered_links_resolve_destinations(usage: str) -> None:
@@ -53,6 +56,10 @@ def test_rendered_links_resolve_destinations(usage: str) -> None:
         r"\[Example][undefined]",
         "[Example\n\n](absent.md)",
         "[Example\n```\ncode\n```\n](absent.md)",
+        "Prose <!-- [Example](absent.md) -->.",
+        "<!--\n```\n[Example][undefined]\n-->\n",
+        "<!--\n[ref]: absent.md\n-->\n",
+        "[Outside](https://example.invalid/title_(example))",
     ],
 )
 def test_non_navigation_does_not_produce_links_or_errors(text: str) -> None:
@@ -61,35 +68,80 @@ def test_non_navigation_does_not_produce_links_or_errors(text: str) -> None:
 
 def test_each_reference_occurrence_resolves_once_and_first_definition_wins() -> None:
     links, errors = markdown_links(
-        "[First][route] and [route][]\n[route]: first.md\n[ROUTE]: second.md\n"
+        "[First][route] and [route][]\n\n[route]: first.md\n[ROUTE]: second.md\n"
     )
     assert not errors
     assert [link.destination for link in links] == ["first.md", "first.md"]
 
 
 def test_collapsed_reference_preserves_inline_code_in_its_label() -> None:
-    links, errors = markdown_links("[Read `code`][]\n[Read `code`]: guide.md\n")
+    links, errors = markdown_links("[Read `code`][]\n\n[Read `code`]: guide.md\n")
     assert not errors
     assert [link.destination for link in links] == ["guide.md"]
 
 
 @pytest.mark.parametrize(
-    "definition", ["`[ref]: guide.md`", "```\n[ref]: guide.md\n```"]
+    "definition",
+    ["`[ref]: guide.md`", "```\n[ref]: guide.md\n```", "<!--\n[ref]: guide.md\n-->"],
 )
 def test_definition_in_code_does_not_resolve_a_reference(definition: str) -> None:
-    links, errors = markdown_links(f"[Guide][ref]\n{definition}\n")
+    links, errors = markdown_links(f"[Guide][ref]\n\n{definition}\n")
     assert not links
     assert errors == ("undefined link reference: [ref]",)
 
 
 def test_used_reference_with_invalid_destination_is_reported() -> None:
-    links, errors = markdown_links("[Guide][ref]\n[ref]:\n")
+    links, errors = markdown_links("[Guide][ref]\n\n[ref]:\n")
     assert not links
     assert errors == ("reference [ref] has empty link destination",)
 
 
 def test_external_reference_has_no_local_navigation() -> None:
-    assert markdown_links("[Guide][ref]\n[ref]: https://example.invalid/\n") == ((), ())
+    assert markdown_links("[Guide][ref]\n\n[ref]: https://example.invalid/\n") == (
+        (),
+        (),
+    )
+
+
+def test_reference_definition_cannot_interrupt_a_paragraph() -> None:
+    parsed = MarkdownLinks.create("[Guide][ref]\n[ref]: guide.md\n")
+    assert not parsed.links
+    assert parsed.errors == ("undefined link reference: [ref]",)
+    assert not parsed.in_cell("[Guide][ref]")
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["Prose\n[ref]: wrong.md", '[ref]: wrong.md "Title" with trailing text'],
+)
+def test_first_valid_definition_wins_after_heading(first: str) -> None:
+    text = f"{first}\n## Routes\n[ref]: guide.md\n[REF]: later.md\n\n[Guide][ref]"
+    links, errors = markdown_links(text)
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "guide.md title",
+        'guide.md "unclosed',
+        '<guide.md>"Title"',
+        'guide.md "Title" extra',
+    ],
+)
+def test_malformed_title_cannot_create_a_route(destination: str) -> None:
+    for text in (f"[Guide]({destination})", f"[Guide][ref]\n\n[ref]: {destination}"):
+        links, errors = markdown_links(text)
+        assert not links
+        assert len(errors) == 1
+        assert "link title" in errors[0]
+
+
+def test_comment_markers_in_code_do_not_hide_links() -> None:
+    links, errors = markdown_links("`<!--` [Guide](guide.md) <!-- omitted -->")
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
 
 
 def test_code_in_link_label_cannot_create_a_nested_link() -> None:

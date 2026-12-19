@@ -6,12 +6,22 @@ from html import unescape
 import re
 from urllib.parse import unquote
 
-_LINK_RE = re.compile(r"\[([^\[\]]*)\](?:\(([^)]*)\)|\[([^\[\]]*)\])")
-_REFERENCE_DEFINITION_RE = re.compile(
-    r"^[ \t]{0,3}\[([^\[\]\n]+)\]:[ \t]*(.*)$",
-    re.MULTILINE,
+_REFERENCE_DEFINITION_RE = re.compile(r" {0,3}\[([^\[\]\r\n]+)\]:[ \t]*(.*)")
+_LINK_TITLE = (
+    r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^()\\\r\n])*\))"""
 )
-_BACKTICK_RUN_RE = re.compile(r"`+")
+_LINK_TITLE_RE = re.compile(_LINK_TITLE)
+_INLINE_DESTINATION = rf"[ \t]*(?:<[^<>\r\n]*>|[^)\s]+)(?:[ \t]+{_LINK_TITLE})?[ \t]*"
+_LINK_RE = re.compile(
+    rf"\[([^\[\]]*)\](?:\(({_INLINE_DESTINATION}|[^)\r\n]*)\)|\[([^\[\]]*)\])"
+)
+_EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_BLOCK_BOUNDARY_RE = re.compile(
+    r" {0,3}(?:#{1,6}(?:[ \t].*)?|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"
+)
+_TABLE_BLOCK_RE = re.compile(r" {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))")
+_INLINE_EXAMPLE_RE = re.compile(r"`+|<!--")
+_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t\r]*\n")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _ATX_HEADING_RE = re.compile(
     r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*$",
@@ -27,6 +37,9 @@ class LocalLink:
     is_image: bool = False
 
 
+type _Destination = tuple[LocalLink | None, str | None]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MarkdownTable:
     columns: tuple[str, ...]
@@ -38,11 +51,16 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\r\n]", " ", text)
 
 
-def without_fenced_code(text: str) -> str:
+def _without_block_examples(text: str) -> str:
     rendered: list[str] = []
     fence: str | None = None
+    comment = False
     for line in text.splitlines(keepends=True):
         stripped = line.lstrip(" \t").rstrip("\r\n")
+        if fence is None and (comment or re.match(r" {0,3}<!--", line)):
+            rendered.append(_blank(line))
+            comment = "-->" not in line
+            continue
         if fence is None:
             opening = re.fullmatch(r"(`{3,}|~{3,})(.*)", stripped)
             if opening is not None and not (
@@ -60,29 +78,34 @@ def without_fenced_code(text: str) -> str:
 
 
 def _is_escaped(text: str, index: int) -> bool:
-    preceding = text[:index]
-    return (len(preceding) - len(preceding.rstrip("\\"))) % 2 == 1
+    start = index
+    while start > 0 and text[start - 1] == "\\":
+        start -= 1
+    return (index - start) % 2 == 1
 
 
-def _without_code_spans(text: str) -> str:
+def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
     rendered: list[str] = []
     cursor = 0
-    while (opening := _BACKTICK_RUN_RE.search(text, cursor)) is not None:
+    while (opening := _INLINE_EXAMPLE_RE.search(text, cursor)) is not None:
         rendered.append(text[cursor : opening.start()])
-        closing = re.search(
-            rf"(?<!`)`{{{len(opening.group())}}}(?!`)", text[opening.end() :]
-        )
-        if _is_escaped(text, opening.start()) or closing is None:
+        is_comment = opening.group() == "<!--"
+        if is_comment:
+            closer = re.compile("-->")
+        else:
+            closer = re.compile(rf"(?<!`)`{{{len(opening.group())}}}(?!`)")
+        closing = closer.search(text, opening.end())
+        if (
+            _is_escaped(text, opening.start())
+            or closing is None
+            or _PARAGRAPH_BREAK_RE.search(text, opening.end(), closing.start())
+        ):
             rendered.append(opening.group())
             cursor = opening.end()
             continue
-        end = opening.end() + closing.end()
-        if re.search(r"\n[ \t\r]*\n", text[opening.end() : end]):
-            rendered.append(opening.group())
-            cursor = opening.end()
-            continue
-        rendered.append(_blank(text[opening.start() : end]))
-        cursor = end
+        snippet = text[opening.start() : closing.end()]
+        rendered.append(snippet if keep_code and not is_comment else _blank(snippet))
+        cursor = closing.end()
     rendered.append(text[cursor:])
     return "".join(rendered)
 
@@ -91,90 +114,146 @@ def _normalize_reference_label(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
-def _parse_link_destination(
-    raw_destination: str,
-) -> tuple[LocalLink | None, str | None]:
+def _link_target(raw_destination: str) -> str:
     value = raw_destination.strip()
-    if len(value) == 0:
-        return None, "empty link destination"
+    if not value:
+        raise ValueError("empty link destination")
 
     if value.startswith("<"):
         end = value.find(">")
         if end < 0:
-            return None, f"unterminated angle-bracket link destination: {value}"
+            raise ValueError(f"unterminated angle-bracket link destination: {value}")
         target = value[1:end]
+        title = value[end + 1 :]
+        if "<" in target or "\n" in target:
+            raise ValueError(f"invalid angle-bracket link destination: {target!r}")
+        if title and not title[0].isspace():
+            raise ValueError(f"link title must follow whitespace: {title!r}")
     else:
         parts = value.split(maxsplit=1)
-        if len(parts) == 0:
-            return None, "empty link destination"
         target = parts[0]
+        title = parts[1] if len(parts) > 1 else ""
+        if (
+            any(character in target for character in "<>()")
+            and not target.startswith("/")
+            and _EXTERNAL_SCHEME_RE.match(target) is None
+        ):
+            raise ValueError(f"invalid link destination: {target!r}")
 
-    target = unquote(target)
-    if len(target) == 0:
-        return None, "empty link destination"
-    if target.startswith(("http://", "https://", "mailto:")):
-        return None, None
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target):
-        return None, None
-    if target.startswith("/"):
+    if not target:
+        raise ValueError("empty link destination")
+    if title and _LINK_TITLE_RE.fullmatch(title.strip()) is None:
+        raise ValueError(f"invalid link title: {title.strip()!r}")
+    return target
+
+
+def decode_link_component(value: str) -> str:
+    try:
+        decoded = unquote(value, errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("percent escapes must encode UTF-8") from exc
+    if "\x00" in decoded:
+        raise ValueError("contains a NUL byte")
+    return decoded
+
+
+def _parse_link_destination(target: str) -> _Destination:
+    if target.startswith("/") or _EXTERNAL_SCHEME_RE.match(target):
         return None, None
 
     path_and_query, separator, fragment = target.partition("#")
     path_text = path_and_query.split("?", maxsplit=1)[0]
-    if len(path_text) == 0 and not separator:
+    if not path_text and not separator:
         return None, f"invalid local link destination: {target}"
+    try:
+        path_text = decode_link_component(path_text)
+        decoded_fragment = decode_link_component(fragment) if separator else None
+    except ValueError as exc:
+        return None, f"invalid local link destination {target!r}: {exc}"
+    if path_text.startswith("/"):
+        return (
+            None,
+            f"invalid local link destination {target!r}: expected a relative path",
+        )
 
     return (
         LocalLink(
             destination=target,
             path_text=path_text,
-            fragment=fragment if separator else None,
+            fragment=decoded_fragment,
         ),
         None,
     )
+
+
+def _read_references(text: str, visible: str) -> tuple[str, dict[str, _Destination]]:
+    references: dict[str, _Destination] = {}
+    malformed: dict[str, _Destination] = {}
+    rendered: list[str] = []
+    at_block_start = True
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        visible_line = visible[offset : offset + len(line)]
+        offset += len(line)
+        match = _REFERENCE_DEFINITION_RE.fullmatch(body) if at_block_start else None
+        if match is not None and visible_line[match.start(1) - 1] == "[":
+            label = _normalize_reference_label(match.group(1))
+            if label:
+                try:
+                    target = _link_target(match.group(2))
+                except ValueError as exc:
+                    malformed.setdefault(label, (None, str(exc)))
+                else:
+                    references.setdefault(label, _parse_link_destination(target))
+                    rendered.append(_blank(line))
+                    continue
+        rendered.append(visible_line)
+        at_block_start = (
+            not body.strip() or _BLOCK_BOUNDARY_RE.fullmatch(body) is not None
+        )
+    return "".join(rendered), malformed | references
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MarkdownLinks:
     links: tuple[LocalLink, ...]
     errors: tuple[str, ...]
-    references: dict[str, str]
+    _references: dict[str, _Destination]
 
     @classmethod
     def create(cls, text: str) -> MarkdownLinks:
         """Read link occurrences and the definitions used by this document's cells."""
-        clean = without_fenced_code(text)
-        visible = _without_code_spans(clean)
-        references: dict[str, str] = {}
-        for match in _REFERENCE_DEFINITION_RE.finditer(visible):
-            label = clean[match.start(1) : match.end(1)]
-            raw_destination = clean[match.start(2) : match.end(2)]
-            references.setdefault(_normalize_reference_label(label), raw_destination)
-        visible = _REFERENCE_DEFINITION_RE.sub(
-            lambda match: _blank(match.group()), visible
-        )
+        clean = _without_block_examples(text)
+        visible, references = _read_references(clean, _without_inline_examples(clean))
         links, errors = _read_links(clean, visible, references)
-        return cls(links=links, errors=errors, references=references)
+        return cls(links=links, errors=errors, _references=references)
 
     def in_cell(self, text: str) -> tuple[LocalLink, ...]:
-        links, _ = _read_links(text, _without_code_spans(text), self.references)
+        links, _ = _read_links(text, _without_inline_examples(text), self._references)
         return links
 
 
 def _read_links(
-    text: str, visible: str, references: dict[str, str]
+    text: str, visible: str, references: dict[str, _Destination]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
     links: list[LocalLink] = []
     errors: list[str] = []
 
     for match in _LINK_RE.finditer(visible):
-        if _is_escaped(visible, match.start()) or re.search(
-            r"\n[ \t\r]*\n", match.group(1)
+        if _is_escaped(visible, match.start()) or _PARAGRAPH_BREAK_RE.search(
+            match.group(1)
         ):
             continue
         prefix = ""
         if match.group(2) is not None:
             raw_destination = text[match.start(2) : match.end(2)]
+            try:
+                target = _link_target(raw_destination)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            link, error = _parse_link_destination(target)
         else:
             group = 3 if match.group(3) else 1
             label = text[match.start(group) : match.end(group)]
@@ -182,9 +261,8 @@ def _read_links(
             if destination is None:
                 errors.append(f"undefined link reference: [{label}]")
                 continue
-            raw_destination = destination
+            link, error = destination
             prefix = f"reference [{label}] has "
-        link, error = _parse_link_destination(raw_destination)
         if error is not None:
             errors.append(prefix + error)
         elif link is not None:
@@ -215,7 +293,8 @@ def _heading_slug(value: str) -> str:
 def heading_anchors(text: str) -> frozenset[str]:
     anchors: set[str] = set()
     slug_counts: dict[str, int] = {}
-    for match in _ATX_HEADING_RE.finditer(without_fenced_code(text)):
+    visible = _without_inline_examples(_without_block_examples(text), keep_code=True)
+    for match in _ATX_HEADING_RE.finditer(visible):
         slug = _heading_slug(match.group(1))
         if len(slug) == 0:
             continue
@@ -226,7 +305,7 @@ def heading_anchors(text: str) -> frozenset[str]:
 
 
 def metadata_value(text: str, label: str) -> str | None:
-    lines = without_fenced_code(text).splitlines()
+    lines = _without_block_examples(text).splitlines()
     prefix = f"- {label}:"
     for index, line in enumerate(lines):
         if not line.startswith(prefix):
@@ -251,16 +330,17 @@ def _path_from_code_token(token: str) -> str | None:
 
 
 def repo_paths_from_code_tokens(text: str) -> tuple[str, ...]:
+    visible = _without_inline_examples(_without_block_examples(text), keep_code=True)
     paths = [
         relative_path
-        for match in _BACKTICK_RE.finditer(without_fenced_code(text))
+        for match in _BACKTICK_RE.finditer(visible)
         if (relative_path := _path_from_code_token(match.group(1))) is not None
     ]
     return tuple(paths)
 
 
 def markdown_section(text: str, heading: str) -> str | None:
-    clean_text = without_fenced_code(text)
+    clean_text = _without_block_examples(text)
     match = re.search(
         rf"^##[ \t]+{re.escape(heading)}[ \t]*$", clean_text, re.MULTILINE
     )
@@ -282,9 +362,9 @@ def _pipe_cells(line: str) -> tuple[str, ...] | None:
 
 def markdown_tables(text: str) -> tuple[MarkdownTable, ...]:
     """Read pipe tables with delimiter rows; retain code tokens in cell values."""
-    clean = without_fenced_code(text)
+    clean = _without_block_examples(text)
     lines = clean.splitlines()
-    visible = _without_code_spans(clean).splitlines()
+    visible = _without_inline_examples(clean).splitlines()
     tables: list[MarkdownTable] = []
     index = 0
     while index + 1 < len(lines):
@@ -302,10 +382,15 @@ def markdown_tables(text: str) -> tuple[MarkdownTable, ...]:
         assert columns is not None
         index += 2
         rows: list[tuple[str, ...]] = []
-        while index < len(lines) and _pipe_cells(visible[index]) is not None:
-            cells = _pipe_cells(lines[index])
-            assert cells is not None
-            rows.append(cells)
+        while index < len(lines):
+            line = lines[index]
+            if (
+                not line.strip()
+                or _BLOCK_BOUNDARY_RE.fullmatch(visible[index])
+                or _TABLE_BLOCK_RE.match(visible[index])
+            ):
+                break
+            rows.append(_pipe_cells(line) or (line.strip(),))
             index += 1
         tables.append(MarkdownTable(columns=columns, rows=tuple(rows)))
     return tuple(tables)

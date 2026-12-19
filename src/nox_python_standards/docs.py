@@ -220,6 +220,7 @@ def _check_catalog_tables(
 def _check_navigation(documents: _Documents, rule: Navigation) -> list[str]:
     source = Path(rule.path)
     links = documents.document_links(source)
+    paths = {target for target, _ in links}
     errors: list[str] = []
     for expected in rule.targets:
         path = documents.root / expected.path
@@ -238,11 +239,12 @@ def _check_navigation(documents: _Documents, rule: Navigation) -> list[str]:
                 f"{source} navigation target has missing heading fragment: "
                 f"{destination}"
             )
-        if not any(
-            actual == target
-            and (expected.fragment is None or fragment == expected.fragment)
-            for actual, fragment in links
-        ):
+        linked = (
+            target in paths
+            if expected.fragment is None
+            else (target, expected.fragment) in links
+        )
+        if not linked:
             errors.append(f"{source} requires a navigation link to {destination}")
     return errors
 
