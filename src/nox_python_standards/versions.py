@@ -21,14 +21,9 @@ _RECOVERY = "Check PATH and reinstall the locked development dependencies."
 
 def tool_environment() -> dict[str, str]:
     environment = os.environ.copy()
-    # Both lookups must interpret "../bin" (and empty entries) from the caller,
-    # even though the Python launcher looks up Node again from the Git root.
-    caller = Path.cwd()
-    environment["PATH"] = os.pathsep.join(
-        str(caller / entry) for entry in os.get_exec_path(environment)
-    )
     environment.pop("PYRIGHT_PYTHON_FORCE_VERSION", None)
     environment.pop("PYRIGHT_PYTHON_PYLANCE_VERSION", None)
+    # A consumer's PYTHONPATH=src must not redirect the launcher to src/pyright.py.
     environment.pop("PYTHONPATH", None)
     environment.update(
         {
@@ -44,6 +39,20 @@ def tool_environment() -> dict[str, str]:
         }
     )
     return environment
+
+
+def _probe_environment(root: Path) -> tuple[Path, dict[str, str]]:
+    environment = tool_environment()
+    # The launcher looks up Node again. Anchor "../bin" and empty PATH entries
+    # before changing directories, keeping symlink/.. traversal intact.
+    caller = Path.cwd()
+    entries = [str(caller / entry) for entry in os.get_exec_path(environment)]
+    if any(os.pathsep in entry for entry in entries):
+        # An absolute path containing ':' would become two different entries.
+        # Keep the original lookup directory for this version-only invocation.
+        return caller, environment
+    environment["PATH"] = os.pathsep.join(entries)
+    return root, environment
 
 
 def _require_pyright_runtime(executable: Path, path: str) -> None:
@@ -63,21 +72,23 @@ def _require_pyright_runtime(executable: Path, path: str) -> None:
         )
 
 
-def _probe_version(executable: Path, root: Path, environment: dict[str, str]) -> str:
+def _probe_version(
+    executable: Path, directory: Path, environment: dict[str, str]
+) -> str:
     command = f"{executable} --version"
     try:
         with subprocess.Popen(
             [executable, "--version"],
-            cwd=root,
+            cwd=directory,
             env=environment,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
             errors="replace",
             start_new_session=True,
         ) as probe:
             try:
-                output, _ = probe.communicate(timeout=_PROBE_TIMEOUT)
+                output, errors = probe.communicate(timeout=_PROBE_TIMEOUT)
             except subprocess.TimeoutExpired as exc:
                 # Pyright waits on a Node child. Stop both on timeout.
                 with suppress(ProcessLookupError):
@@ -88,8 +99,10 @@ def _probe_version(executable: Path, root: Path, environment: dict[str, str]) ->
     except OSError as exc:
         raise StandardsError(f"{command} failed: {exc}. {_RECOVERY}") from exc
     if probe.returncode:
+        lines = (errors or output).strip().splitlines()
+        detail = f": {lines[-1]}" if lines else ""
         raise StandardsError(
-            f"{command} failed with exit status {probe.returncode}. {_RECOVERY}"
+            f"{command} failed with exit status {probe.returncode}{detail}. {_RECOVERY}"
         )
     return output.strip()
 
@@ -165,15 +178,15 @@ def check_versions(configuration: Configuration) -> None:
                 "Update dependencies deliberately; "
                 "Ruff approval requires manual review."
             )
-    environment = tool_environment()
+    directory, environment = _probe_environment(configuration.root)
     for name, expected in supported.items():
         located = shutil.which(name, path=environment["PATH"])
         if located is None:
             raise StandardsError(f"Could not find {name!r} on PATH. {_RECOVERY}")
-        executable = Path(located)
+        executable = Path(located).absolute()
         if name == "pyright":
             _require_pyright_runtime(executable, environment["PATH"])
-        output = _probe_version(executable, configuration.root, environment)
+        output = _probe_version(executable, directory, environment)
         actual = re.fullmatch(
             rf"{name}\s+{_VERSION}(?:[ \t].*)?", output, re.IGNORECASE
         )

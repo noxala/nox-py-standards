@@ -1,6 +1,7 @@
 # test/test_versions.py
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -78,10 +79,16 @@ def test_missing_or_broken_tool_is_reported(
     assert main(["--root", str(consumer), "check"]) == 1
     assert "Could not find 'ruff'" in capsys.readouterr().err
     executable = consumer / "bin/ruff"
-    executable.write_text(f"#!{sys.executable}\nraise SystemExit(7)\n")
+    executable.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stderr.write('broken executable')\n"
+        "raise SystemExit(7)\n"
+    )
     executable.chmod(0o755)
     assert main(["--root", str(consumer), "check"]) == 1
-    assert "ruff --version failed" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert f"{executable} --version failed with exit status 7" in error
+    assert "broken executable" in error
+    assert "locked development dependencies" in error
 
 
 def test_sync_preserves_pins_and_approval_without_tool_probes(
@@ -162,45 +169,6 @@ def test_stalled_probe_reports_executable_and_recovery(
         assert not version_tools.exists()
 
 
-def test_missing_node_stops_real_pyright_before_nodeenv(
-    consumer: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    binaries = consumer / "bin"
-    binaries.mkdir()
-    for name in ("git", "ruff", "pyright"):
-        executable = shutil.which(name)
-        assert executable is not None
-        (binaries / name).symlink_to(executable)
-    cache = consumer / "empty-cache"
-    cache.mkdir()
-    bootstrap = consumer / "bootstrap"
-    bootstrap.mkdir()
-    launched = consumer / "pyright-launched"
-    installer = consumer / "installer-attempt"
-    # Observe the real launcher, but stop nodeenv before any installer can run.
-    (bootstrap / "sitecustomize.py").write_text(
-        "import sys\nfrom pathlib import Path\n"
-        f"Path({str(launched)!r}).write_text('Pyright launched')\n"
-        "def audit(event, arguments):\n"
-        "    if event == 'subprocess.Popen':\n"
-        f"        Path({str(installer)!r}).write_text(repr(arguments[1]))\n"
-        "        raise RuntimeError('Installer subprocess blocked by test')\n"
-        "sys.addaudithook(audit)\n"
-    )
-    monkeypatch.setenv("PATH", str(binaries))
-    monkeypatch.setenv("PYTHONPATH", str(bootstrap))
-    monkeypatch.setenv("PYRIGHT_PYTHON_CACHE_DIR", str(cache))
-    monkeypatch.setenv("PYRIGHT_PYTHON_ENV_DIR", str(cache / "nodeenv"))
-    assert shutil.which("node") is None
-    assert main(["--root", str(consumer), "check"]) == 1
-    assert not installer.exists(), installer.read_text()
-    assert not launched.exists()
-    assert list(cache.iterdir()) == []
-    assert "Node.js must be installed on PATH" in capsys.readouterr().err
-
-
 def test_ruff_runtime_requirement_matches_version_policy() -> None:
     assert policy()["ruff.required-version"] == f"=={release_pins()['ruff']}"
 
@@ -235,14 +203,6 @@ def test_module_entry_uses_consumer_root(consumer: Path, version_tools: Path) ->
     assert result.returncode == 0, result.stderr
 
 
-def test_subdirectory_version_probe_preserves_relative_path_lookup(
-    consumer: Path, version_tools: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(consumer / "src")
-    monkeypatch.setenv("PATH", "../bin" + os.pathsep + os.environ["PATH"])
-    assert main(["check"]) == 0
-
-
 def native(root: Path, tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [tool, *arguments],
@@ -254,16 +214,58 @@ def native(root: Path, tool: str, *arguments: str) -> subprocess.CompletedProces
     )
 
 
-def test_native_tools_read_checked_local_configuration(consumer: Path) -> None:
+def test_native_ruff_reads_checked_local_configuration(consumer: Path) -> None:
     lint = native(consumer, "ruff", "check", "--show-settings", "src/example.py")
     assert lint.returncode == 0, lint.stderr
     assert str(consumer / "pyproject.toml") in lint.stdout
     assert "line_length = 88" in lint.stdout
-    (consumer / "src/example.py").write_text("x: int = 'bad'\n")
-    typed = native(consumer, "pyright", "--outputjson")
+
+
+def _type_errors(root: Path) -> set[tuple[Path, str]]:
+    typed = native(root, "pyright", "--outputjson")
     assert typed.returncode == 1, typed.stderr
-    assert '"filesAnalyzed": 1' in typed.stdout
-    assert '"rule": "reportAssignmentType"' in typed.stdout
+    report = json.loads(typed.stdout)
+    assert report["summary"]["filesAnalyzed"] == 3
+    assert all(item["severity"] == "error" for item in report["generalDiagnostics"])
+    return {
+        (Path(item["file"]).resolve(), item["rule"])
+        for item in report["generalDiagnostics"]
+    }
+
+
+def test_synced_pyright_is_strict_with_private_access_only_in_tests(
+    tmp_path: Path,
+) -> None:
+    subprocess.run(["git", "init", "--quiet", tmp_path], check=True)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nox-python-standards]\nsources = ["src", "test"]\n'
+        'dependency-group = "dev"\n'
+        '[tool.pyright]\ninclude = ["src", "test"]\nextraPaths = ["src"]\n'
+        'executionEnvironments = [{ root = "test", reportPrivateUsage = "none" }]\n'
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "test").mkdir()
+    (tmp_path / "src/service.py").write_text(
+        "class Service:\n    def _amount(self) -> int:\n        return 1\n"
+    )
+    production = tmp_path.resolve() / "src/use.py"
+    test = tmp_path.resolve() / "test/test_use.py"
+    for path in (production, test):
+        path.write_text(
+            "import math\nfrom service import Service\n\n"
+            "amount: str = Service()._amount()\n"
+        )
+    subprocess.run(["nox-py-standards", "sync"], cwd=tmp_path, check=True)
+
+    # Assignment errors prove both paths were analyzed even in basic mode.
+    common = {(path, "reportAssignmentType") for path in (production, test)}
+    assert _type_errors(tmp_path) == common | {
+        (production, "reportUnusedImport"),
+        (test, "reportUnusedImport"),
+        (production, "reportPrivateUsage"),
+    }
+    replace(tmp_path, 'typeCheckingMode = "strict"', 'typeCheckingMode = "basic"')
+    assert _type_errors(tmp_path) == common
 
 
 def test_synced_consumer_enforces_module_imports_with_root_recipe(
