@@ -78,7 +78,23 @@ def _spelling_key(name: str) -> str:
     return unicodedata.normalize("NFC", name.casefold())
 
 
-def _check_variant(root: Path, name: str, recorded: str, *, ignore_case: bool) -> None:
+def _check_variant(
+    root: Path,
+    name: str,
+    recorded: str,
+    *,
+    ignore_case: bool,
+    listings: dict[Path, set[str]],
+) -> None:
+    # At the first differing component, two listed names are separate entries
+    # even if a symlink or hard link makes samefile() report one target.
+    parent = Path(os.path.commonpath((name, recorded)))
+    if parent not in listings:
+        listings[parent] = set(os.listdir(root / parent))
+    index = len(parent.parts)
+    if {Path(name).parts[index], Path(recorded).parts[index]} <= listings[parent]:
+        return
+
     try:
         if not (root / name).samefile(root / recorded):
             return  # Distinct case-sensitive siblings.
@@ -109,9 +125,12 @@ def _check_source_spellings(
             variants = spellings.get(_spelling_key(prefix))
             if variants is not None:
                 variants.add(prefix)
+    listings: dict[Path, set[str]] = {}
     for name in names:
         for recorded in sorted(spellings[_spelling_key(name)] - {name}):
-            _check_variant(root, name, recorded, ignore_case=ignore_case)
+            _check_variant(
+                root, name, recorded, ignore_case=ignore_case, listings=listings
+            )
 
 
 def _worktree_spellings(root: Path, inventory: list[Path]) -> set[Path]:

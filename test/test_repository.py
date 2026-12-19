@@ -75,6 +75,55 @@ def test_git_paths_round_trip_filesystem_bytes(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "variant"),
+    [
+        ("src/app", "src/App"),
+        ("src/app/first.py", "src/app/FIRST.py"),
+        ("src/app/first.py", "src/App/first.py"),
+    ],
+)
+def test_separate_git_entries_can_share_a_target(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+    variant: str,
+) -> None:
+    app = consumer / "src/app"
+    app.mkdir()
+    if (consumer / "src/App").exists():
+        pytest.skip("Requires case-sensitive siblings")
+    (app / "first.py").write_text("VALUE = 1\n")
+    subprocess.run(["git", "add", "src/app/first.py"], check=True)
+    selected, other = consumer / source, consumer / variant
+    if selected.is_dir():
+        other.symlink_to("app", target_is_directory=True)
+    else:
+        if other.parent != app:
+            other.parent.mkdir()
+            (other.parent / "ruff.toml").touch()
+        other.hardlink_to(selected)
+    assert selected.samefile(other)
+    assert Path(variant) in files(consumer)
+    replace(consumer, 'sources = ["src"]', f'sources = ["{source}"]')
+
+    conflict = app / "ruff.toml"
+    conflict.touch()
+    for command in ("check", "sync"):
+        assert main([command]) == 1
+        assert "src/app/ruff.toml" in capsys.readouterr().err
+    conflict.unlink()
+    expected = _tree(consumer)
+    replace(consumer, "line-length = 88", "line-length = 100")
+    (consumer / SNAPSHOT).write_text("old")
+    assert main(["sync"]) == 0
+    assert _tree(consumer) == expected
+    assert selected.samefile(other)
+    assert not version_tools.exists()
+    assert main(["check"]) == 0
+
+
+@pytest.mark.parametrize(
     ("relative", "kind"),
     [
         (SNAPSHOT.parent, "file"),
