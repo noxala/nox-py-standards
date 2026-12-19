@@ -189,7 +189,10 @@ source path. If `linked` points to `src`, use `src/app` instead of `linked/app`.
 Match the spelling in `git ls-files`. If Git records `src/App/first.py`, a
 case-insensitive checkout can open `src/app` but the standards gate requires
 `src/App`. Stage any intended case-only rename so Git records it too. On a
-case-sensitive filesystem, separate `App` and `app` directories stay independent.
+case-sensitive filesystem, separate directory entries stay independent even
+when they share a target. For example, an unselected `src/App` symlink to
+`src/app` leaves `sources = ["src/app"]` valid. Selecting the symlink itself
+still fails. Two hard-linked files can also be selected by their own names.
 
 Directory sources cover `.py`, `.pyi` and `.ipynb` files. Ruff also accepts
 individual files such as the extensionless script `tools/rebuild`. List that
