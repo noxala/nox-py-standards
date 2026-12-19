@@ -63,16 +63,16 @@ resolve both the paragraph link and any references in table cells.
 
 Labels may span lines within a paragraph, including inside a list item or
 blockquote, and contain inline code. Reference labels ignore case and normalize
-whitespace. A table link stays within one cell under the header. Excess cells
-contribute no links. Configured catalog and router rules check every row's width.
+whitespace. A table link stays within its cell. Navigation uses the columns
+declared by the header. Configured catalog and router rules check each row's full
+width.
 For an inline link, whitespace around the destination and before its closing
 parenthesis may include line breaks within the same paragraph. The first valid
 reference definition wins. An unused definition contributes no route and its
-target is ignored. A used undefined
-reference reports `undefined link reference`. An invalid destination reports a
-malformed link. A single-line title in single quotes, double quotes, or parentheses
-needs whitespace after the destination. Local image destinations are checked for
-broken links.
+target is ignored. A used undefined reference reports `undefined link reference`.
+An invalid destination reports a malformed link. A single-line title in single
+quotes, double quotes, or parentheses needs whitespace after the destination.
+Local image destinations are checked for broken links.
 
 Backtick code spans (including multiline spans), backtick or tilde fenced blocks,
 HTML comments, and escaped opening brackets cannot supply reading routes.

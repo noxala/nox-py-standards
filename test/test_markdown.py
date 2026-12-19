@@ -231,6 +231,23 @@ def test_wrapped_links_within_a_paragraph_still_resolve(text: str) -> None:
     assert [link.path_text for link in links] == ["guide.md"]
 
 
+@pytest.mark.parametrize(
+    "example",
+    [
+        "> ```md\n> - [Hidden](absent.md)\n> ```\n",
+        "> ```md\n> > ```\n> - [Hidden](absent.md)\n> ```\n",
+        "> ```md\n> - [Hidden](absent.md)\n",
+        "> <!--\n> - [Hidden](absent.md)\n> -->\n",
+    ],
+)
+def test_quoted_examples_hide_links_without_hiding_the_next_paragraph(
+    example: str,
+) -> None:
+    links, errors = markdown_links(example + "[Guide](guide.md)")
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+
+
 def test_link_fragments_resolve_references_in_the_full_document_context() -> None:
     parsed = MarkdownLinks.create("[route]: guide.md#details")
     links = parsed.in_cell("[Guide][route]")

@@ -59,15 +59,40 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\r\n]", " ", text)
 
 
+def _quote_content(
+    line: str, *, item_indent: int = 0, limit: int | None = None
+) -> tuple[int, str]:
+    depth = 0
+    offset = 0
+    while (limit is None or depth < limit) and (
+        marker := _QUOTE_PREFIX_RE.match(line, offset)
+    ) is not None:
+        indent = len(marker.group(1).expandtabs(4))
+        if indent > item_indent + 3:
+            break
+        if indent > 3:
+            item_indent = 0
+        depth += 1
+        offset = marker.end()
+    return depth, line[offset:]
+
+
 def _without_block_examples(text: str) -> str:
     rendered: list[str] = []
     fence: str | None = None
     comment = False
+    example_depth: int | None = None
     for line in text.splitlines(keepends=True):
-        stripped = line.lstrip(" \t").rstrip("\r\n")
-        if fence is None and (comment or re.match(r" {0,3}<!--", line)):
+        depth, body = _quote_content(line, limit=example_depth)
+        if example_depth is not None and depth < example_depth:
+            fence = None
+            comment = False
+            example_depth = None
+        stripped = body.lstrip(" \t").rstrip("\r\n")
+        if fence is None and (comment or re.match(r" {0,3}<!--", body)):
             rendered.append(_blank(line))
-            comment = "-->" not in line
+            comment = "-->" not in body
+            example_depth = depth if comment else None
             continue
         if fence is None:
             opening = re.fullmatch(r"(`{3,}|~{3,})(.*)", stripped)
@@ -75,6 +100,7 @@ def _without_block_examples(text: str) -> str:
                 opening.group(1).startswith("`") and "`" in opening.group(2)
             ):
                 fence = opening.group(1)
+                example_depth = depth
                 rendered.append(_blank(line))
             else:
                 rendered.append(line)
@@ -82,6 +108,7 @@ def _without_block_examples(text: str) -> str:
         rendered.append(_blank(line))
         if re.fullmatch(re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*", stripped):
             fence = None
+            example_depth = None
     return "".join(rendered)
 
 
@@ -383,20 +410,6 @@ def _prose_boundary(line: str) -> bool:
 
 def _table_boundary(line: str) -> bool:
     return _prose_boundary(line) or _TABLE_BLOCK_RE.match(line) is not None
-
-
-def _quote_content(line: str, *, item_indent: int = 0) -> tuple[int, str]:
-    depth = 0
-    offset = 0
-    while (marker := _QUOTE_PREFIX_RE.match(line, offset)) is not None:
-        indent = len(marker.group(1).expandtabs(4))
-        if indent > item_indent + 3:
-            break
-        if indent > 3:
-            item_indent = 0
-        depth += 1
-        offset = marker.end()
-    return depth, line[offset:]
 
 
 def _list_content(
