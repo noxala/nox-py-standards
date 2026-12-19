@@ -1,12 +1,14 @@
 # test/test_docs_catalogs.py
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 import subprocess
 
 import pytest
 
 from nox_python_standards.docs_cli import main
+from nox_python_standards.markdown import MarkdownLinks
 
 _HEADER = (
     "| Document | Status | Read when | Authority | Notes |\n"
@@ -67,9 +69,16 @@ def catalog_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.mark.parametrize("comment", ["", "<!-- `src/absent.py` --> "])
 def test_categorized_tables_preserve_qualifiers_paths_and_history(
-    catalog_consumer: Path,
+    catalog_consumer: Path, comment: str
 ) -> None:
+    path = catalog_consumer / "docs/README.md"
+    path.write_text(
+        path.read_text().replace(
+            "`src/example.py::symbol`", f"{comment}`src/example.py::symbol`"
+        )
+    )
     assert main([]) == 0
 
 
@@ -101,6 +110,11 @@ def test_categorized_tables_preserve_qualifiers_paths_and_history(
         (
             "[Guide](GUIDE.md#details)",
             "![Guide](GUIDE.md#details)",
+            "column 'Document' must contain",
+        ),
+        (
+            "[Guide](GUIDE.md#details)",
+            "<!-- [Guide](GUIDE.md#details) -->",
             "column 'Document' must contain",
         ),
         (
@@ -334,6 +348,65 @@ def test_catalog_tables_require_at_least_one_document_row(
     path.write_text(_HEADER)
     assert main([]) == 1
     assert "has no document rows" in capsys.readouterr().err
+
+
+def test_reference_definition_in_prose_cannot_satisfy_catalog_cell(
+    catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog = catalog_consumer / "docs/README.md"
+    catalog.write_text(catalog.read_text().replace("\n\n[plan]:", "\n\nNotes\n[plan]:"))
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "table 1 row 2 column 'Document' must contain" in error
+    assert "docs/PLAN.md is not represented" in error
+
+
+def test_catalog_reuses_document_references_and_index_links_per_run(
+    catalog_consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = catalog_consumer
+    (root / "pyproject.toml").write_text(
+        _POLICY.replace("docs/*.md", "docs/**/*.md").replace(
+            'exclude = ["docs/HISTORY.md"]',
+            'exclude = ["docs/HISTORY.md", "docs/adr/[0-9]*.md"]',
+        )
+    )
+    index = root / "docs/adr/README.md"
+    index.parent.mkdir()
+    catalog = root / "docs/README.md"
+    original = catalog.read_text().replace(
+        _HISTORY_ROW,
+        _HISTORY_ROW
+        + "| [ADRs](adr/README.md) | Decision history | Review old decisions "
+        "| `docs/adr/README.md` | |\n",
+    )
+    calls: Counter[str] = Counter()
+    parse = MarkdownLinks.create
+
+    def track_parses(text: str) -> MarkdownLinks:
+        calls[text.partition("\n")[0]] += 1
+        return parse(text)
+
+    monkeypatch.setattr(MarkdownLinks, "create", staticmethod(track_parses))
+    for row_count in (8, 64):
+        names = [f"{number:04}.md" for number in range(row_count)]
+        for name in names:
+            (index.parent / name).write_text("# Old decision\n")
+        index.write_text(
+            "# ADRs\n\n" + "".join(f"- [Decision]({name})\n" for name in names)
+        )
+        catalog.write_text(original.replace(_PLAN_ROW, _PLAN_ROW * row_count))
+        calls.clear()
+        assert main([]) == 0, capsys.readouterr().err
+        assert calls["# Catalog"] == calls["# ADRs"] == 1
+
+    index.write_text(index.read_text().replace("- [Decision](0000.md)\n", ""))
+    calls.clear()
+    assert main([]) == 1
+    assert "docs/adr/0000.md is not represented" in capsys.readouterr().err
+    assert calls["# Catalog"] == calls["# ADRs"] == 1
 
 
 def test_document_only_table_needs_no_standard_metadata_columns(

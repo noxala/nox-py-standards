@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
 
 from nox_python_standards.docs_config import (
     Catalog,
@@ -14,8 +13,9 @@ from nox_python_standards.docs_config import (
     Selection,
 )
 from nox_python_standards.markdown import (
+    LocalLink,
+    MarkdownLinks,
     heading_anchors,
-    markdown_links,
     markdown_section,
     markdown_tables,
     metadata_value,
@@ -30,6 +30,8 @@ class _Documents:
         self.paths = tuple(files(root))
         self._texts: dict[Path, str] = {}
         self._anchors: dict[Path, frozenset[str]] = {}
+        self._links: dict[Path, MarkdownLinks] = {}
+        self._routes: dict[Path, set[tuple[Path, str | None]]] = {}
 
     def text(self, relative: Path) -> str:
         if relative not in self._texts:
@@ -53,22 +55,25 @@ class _Documents:
             raise StandardsError(f"{source}: path leaves repository: {path_text}")
         return path.relative_to(self.root)
 
-    def links(self, source: Path) -> set[Path]:
-        result: set[Path] = set()
-        links, _errors = markdown_links(self.text(source))
-        for link in links:
-            if link.path_text:
-                result.add(self.target(source, link.path_text))
-        return result
+    def links(self, source: Path) -> MarkdownLinks:
+        if source not in self._links:
+            self._links[source] = MarkdownLinks.create(self.text(source))
+        return self._links[source]
 
     def document_links(
-        self, source: Path, text: str | None = None
+        self, source: Path, *, cell: str | None = None
     ) -> set[tuple[Path, str | None]]:
-        context = self.text(source)
-        links, _errors = markdown_links(
-            context if text is None else text,
-            reference_context=context if text is not None else None,
-        )
+        if cell is not None:
+            return self._document_targets(source, self.links(source).in_cell(cell))
+        if source not in self._routes:
+            self._routes[source] = self._document_targets(
+                source, self.links(source).links
+            )
+        return self._routes[source]
+
+    def _document_targets(
+        self, source: Path, links: tuple[LocalLink, ...]
+    ) -> set[tuple[Path, str | None]]:
         result: set[tuple[Path, str | None]] = set()
         for link in links:
             if link.is_image:
@@ -86,9 +91,9 @@ class _Documents:
 
 
 def _check_links(documents: _Documents, source: Path) -> list[str]:
-    links, parse_errors = markdown_links(documents.text(source))
-    errors = [f"{source} has malformed link: {error}" for error in parse_errors]
-    for link in links:
+    parsed = documents.links(source)
+    errors = [f"{source} has malformed link: {error}" for error in parsed.errors]
+    for link in parsed.links:
         try:
             target = documents.target(source, link.path_text)
         except StandardsError:
@@ -124,8 +129,9 @@ def _check_catalog(
             targets.update(table_targets)
             errors.extend(table_errors)
     else:
-        targets = documents.links(catalog)
+        targets = {target for target, _ in documents.document_links(catalog)}
     selected = [path for path in documents.paths if rule.selection.matches(path)]
+    indexed_paths: dict[Path, set[Path]] = {}
     if rule.require_content_check and not any(path != catalog for path in selected):
         errors.append(
             f"{catalog} catalog include patterns matched no files "
@@ -144,13 +150,13 @@ def _check_catalog(
         if path == catalog or path in targets:
             continue
         index = path.parent / "README.md"
-        if (
-            path != index
-            and index in targets
-            and (documents.root / index).is_file()
-            and path in documents.links(index)
-        ):
-            continue
+        if path != index and index in targets:
+            if index not in indexed_paths:
+                indexed_paths[index] = {
+                    target for target, _ in documents.document_links(index)
+                }
+            if path in indexed_paths[index]:
+                continue
         errors.append(
             f"{path} is not represented by {catalog} directly or through a "
             "cataloged subtree README.md"
@@ -179,6 +185,7 @@ def _check_catalog_tables(
     errors: list[str] = []
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}"
+        assert table.rows is not None
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue
@@ -194,7 +201,7 @@ def _check_catalog_tables(
                 if column in rule.required_columns and not cell:
                     errors.append(f"{cell_label} must be nonempty")
                 if column == rule.document_column:
-                    links = documents.document_links(source, cell)
+                    links = documents.document_links(source, cell=cell)
                     if not links:
                         errors.append(
                             f"{cell_label} must contain a local Markdown document link"
@@ -214,6 +221,7 @@ def _check_catalog_tables(
 def _check_navigation(documents: _Documents, rule: Navigation) -> list[str]:
     source = Path(rule.path)
     links = documents.document_links(source)
+    paths = {target for target, _ in links}
     errors: list[str] = []
     for expected in rule.targets:
         path = documents.root / expected.path
@@ -232,11 +240,12 @@ def _check_navigation(documents: _Documents, rule: Navigation) -> list[str]:
                 f"{source} navigation target has missing heading fragment: "
                 f"{destination}"
             )
-        if not any(
-            actual == target
-            and (expected.fragment is None or fragment == expected.fragment)
-            for actual, fragment in links
-        ):
+        linked = (
+            target in paths
+            if expected.fragment is None
+            else (target, expected.fragment) in links
+        )
+        if not linked:
             errors.append(f"{source} requires a navigation link to {destination}")
     return errors
 
@@ -328,35 +337,47 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
     section = markdown_section(documents.text(source), rule.section)
     if section is None:
         return [f"{source} is missing '## {rule.section}'"]
-    rows: list[tuple[str, ...]] = []
-    for line in section.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("|") or not stripped.endswith("|"):
-            continue
-        cells = tuple(cell.strip() for cell in stripped[1:-1].split("|"))
-        if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
-            continue
-        rows.append(cells)
+    tables = markdown_tables(section, expected_columns=rule.columns)
+    expected_table = (
+        f"requires a table header with columns {', '.join(rule.columns)} "
+        "and a delimiter row with at least three hyphens per column"
+    )
     errors: list[str] = []
-    if not rows or rows[0] != rule.columns:
-        errors.append(f"{label} requires columns: {', '.join(rule.columns)}")
-    tasks = rows[1:]
-    if not tasks:
-        errors.append(f"{label} has no task rows")
-    for row, cells in enumerate(tasks, start=1):
-        if len(cells) != len(rule.columns) or any(not cell for cell in cells):
-            errors.append(f"{label} contains a row with missing or empty cells")
+    if not tables:
+        errors.extend(
+            [
+                f"{label} {expected_table}",
+                f"{label} has no task rows",
+            ]
+        )
+    for number, table in enumerate(tables, start=1):
+        table_label = f"{label} table {number}" if len(tables) > 1 else label
+        if not table.rows:
+            errors.append(f"{table_label} has no task rows")
+        if table.rows is None:
+            errors.append(f"{table_label} {expected_table}")
             continue
-        for column, cell in zip(rule.columns, cells, strict=True):
-            cell_label = f"{label} row {row} column '{column}'"
-            if column in rule.link_columns and not documents.document_links(
-                source, cell
-            ):
-                errors.append(
-                    f"{cell_label} must contain a local Markdown document link"
-                )
-            if column in rule.path_columns:
-                errors.extend(_check_paths(documents.root, cell_label, cell))
+        if table.columns != rule.columns:
+            errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
+            continue
+        for row, cells in enumerate(table.rows, start=1):
+            row_label = f"{table_label} row {row}"
+            if len(cells) != len(rule.columns):
+                errors.append(f"{row_label} contains missing or extra cells")
+                continue
+            for column, cell in zip(rule.columns, cells, strict=True):
+                cell_label = f"{row_label} column '{column}'"
+                if not cell:
+                    errors.append(f"{cell_label} must be nonempty")
+                    continue
+                if column in rule.link_columns and not documents.document_links(
+                    source, cell=cell
+                ):
+                    errors.append(
+                        f"{cell_label} must contain a local Markdown document link"
+                    )
+                if column in rule.path_columns:
+                    errors.extend(_check_paths(documents.root, cell_label, cell))
     # Router cells may contain prose and links without a literal source path.
     if repo_paths_from_code_tokens(section):
         errors.extend(_check_paths(documents.root, label, section))

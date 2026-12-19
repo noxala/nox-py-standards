@@ -55,29 +55,42 @@ An empty document selection fails. Missing tracked documents also fail.
 Each selected document is checked for local links, missing targets, paths leaving
 the repository, and Markdown heading fragments. Supported navigation syntax is
 `[Guide](guide.md#details)`, `[Guide][route]`, and `[route][]`, with single-line
-reference definitions such as `[route]: guide.md#details "Optional title"`. Labels
-may span lines within a paragraph and contain inline code. Reference labels ignore
-case and normalize whitespace; the first definition wins. Only actual link
-occurrences contribute destinations: unused definitions are ignored, including
-their targets. A used undefined reference reports `undefined link reference`;
-an invalid destination reports a malformed link. Local image destinations are
-also checked.
+reference definitions such as `[route]: guide.md#details "Optional title"`. Start
+a definition at the beginning of a document, after a blank line or an ATX heading
+such as `## Routes`, or immediately after another definition. For example, leave
+a blank line between `[Guide][route]` and its definition so the definition can
+resolve both the paragraph link and any references in table cells.
 
-Backtick code spans (including multiline spans), backtick/tilde fenced blocks,
-and backslash-escaped opening brackets do not create links or reference usages.
+Labels may span lines within a paragraph and contain inline code. Reference labels
+ignore case and normalize whitespace. A link inside a table stays within one cell.
+For an inline link, whitespace around the destination and before its closing
+parenthesis may include line breaks within the same paragraph. The first valid
+reference definition wins. An unused
+definition contributes no route and its target is ignored. A used undefined
+reference reports `undefined link reference`. An invalid destination reports a
+malformed link. A single-line title in single quotes, double quotes, or parentheses
+needs whitespace after the destination. Local image destinations are checked for
+broken links.
+
+Backtick code spans (including multiline spans), backtick or tilde fenced blocks,
+HTML comments, and escaped opening brackets cannot supply reading routes.
 Fence closers must use the opening character, at least its run length, and no
 trailing text. Code examples and unused definitions cannot satisfy catalog coverage.
 If an older policy relied on a definition alone, add `[Guide][route]` or an inline
 link in the catalog or its cataloged subtree README.
 
-Heading anchors include duplicate suffixes such as `#details-1`; percent-encoded
-paths and fragments are decoded. External schemes, network URLs, and site-root
-URLs are skipped. Fragments on non-Markdown targets are not checked. The parser
-supports these repository guidance conventions, rather than all CommonMark or
-rendered HTML features. Shortcut references (`[route]`), nested bracket labels,
-balanced parentheses inside destinations, multiline definitions, indented code
-blocks, and HTML navigation are outside the supported subset. Use fenced examples,
-ordinary Markdown headings, and explicit links for guidance routes.
+Heading anchors include duplicate suffixes such as `#details-1`. The checker splits
+paths and fragments before percent decoding, including in required navigation
+settings. `guide.md#details` points to a heading in `guide.md`. In
+`guide.md%23details`, the encoded hash is part of the filename. Percent escapes
+must encode UTF-8 without a NUL byte. External schemes, network URLs, and site-root
+URLs are skipped. Heading fragments are checked on Markdown targets.
+
+Use top-level single-line reference definitions, fenced examples, ATX headings,
+and explicit Markdown links for guidance routes. Shortcut references (`[route]`),
+nested bracket labels, parentheses inside bare local destinations,
+multiline definitions, definitions in lists or block quotes, indented code blocks,
+and HTML navigation are outside the supported subset.
 
 `required` lists literal files or directories that must exist within the repository.
 Configuration paths cannot be absolute or contain `..`. Read documents must be
@@ -128,8 +141,9 @@ exclude = ["AGENTS.md", "README.md", "ARCHITECTURE.md", "docs/generated/**"]
 require-content-check = true  # optional; default false
 ```
 
-Every selected file except the catalog itself must be linked directly from `path`,
-or from a sibling `README.md` that is directly linked by the catalog. Catalog rules
+Every selected document except the catalog itself needs a local Markdown link
+from `path` or from a sibling `README.md` linked directly by the catalog.
+An image cannot index a document, including in a subtree README. Catalog rules
 use their own selection, independent of top-level exclusions. Historical ADR bodies
 can therefore remain cataloged while their old links are excluded from content checks.
 The catalog must exist; this rule does not generate or repair it.
@@ -212,12 +226,13 @@ unsupported values identify the catalog, optional section, table, row, and colum
 where applicable. Table and row numbers start at 1 within the rule's scope. Missing
 tables and empty tables fail explicitly. Unknown or duplicate column references,
 empty table-rule arrays, and malformed accepted-value settings fail configuration
-validation. A header/delimiter row is required; delimiter cells use at least three
-hyphens with optional alignment colons. Cells are single-line, and each table line
-must contain a pipe; outer pipes are optional for multi-column lines. Pipes inside
-cells (including escaped pipes or pipes in code spans) are
-outside the supported table subset. Fenced and inline-code table examples do not
-count as tables.
+validation. A header and its delimiter row each need a pipe. Delimiter cells use
+at least three hyphens with optional alignment colons. Outer pipes are optional
+for multi-column lines. A body line without a pipe has one cell. Leave a blank
+line before prose that follows a table to keep it outside the table. Cells are
+single-line. Pipes inside cells, including escaped pipes and pipes in code spans,
+are outside the supported table subset. Fenced, commented, and inline-code table
+examples cannot supply rows.
 
 ## Metadata and source paths
 
@@ -312,8 +327,13 @@ link-columns = ["Read"]  # optional
 path-columns = ["Implementation authority"]  # optional
 ```
 
-The document and exact level-two section must exist. Its pipe table must have the
-declared header, at least one task row, and the expected number of nonempty cells.
+The document and exact level-two section must exist. The router uses the same pipe
+table syntax as catalogs. Every table in the section must have the declared
+header, a delimiter row, and at least one task row with the expected number of
+nonempty cells. Use a blank line or a heading between tables. For example, a task
+row written as `B | Pending` after a valid two-column row is still checked.
+If a later table starts with the configured header and omits its delimiter row,
+the checker reports the missing delimiter on that table.
 Repository path tokens in that section must exist. Optional `link-columns` require
 at least one local link to an existing `.md` document in each named cell on every
 task row. Images, directories, source-file links, prose, and code tokens cannot
@@ -325,6 +345,7 @@ each named cell. Existing files and directories are accepted; `file.py::symbol`
 resolves at file level. All declared paths must exist, including paths in other
 columns. A link or path in another cell cannot satisfy a column's requirement.
 Diagnostics identify the source, section, task row (starting at 1), and column.
+When a section has multiple tables, diagnostics also give the table number.
 Configured column names must be distinct members of `columns`; explicitly empty
 column lists fail. Omitting both options retains the compact shape-only policy.
 Router documents always receive link validation. The pipe-table format does not
