@@ -10,6 +10,7 @@ import sys
 import pytest
 from test_config import replace
 
+from nox_python_standards import versions
 from nox_python_standards.cli import main
 from nox_python_standards.config import Configuration, policy
 from nox_python_standards.repository import StandardsError
@@ -130,17 +131,35 @@ def test_included_groups_cannot_hide_tool_duplicates() -> None:
         group_values({"dev": [{"include-group": "dev"}]}, "dev")
 
 
-def test_version_probe_uses_bundled_pyright(
-    monkeypatch: pytest.MonkeyPatch,
+def test_probe_overrides_are_confined_to_child(
+    consumer: Path, version_tools: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PYRIGHT_PYTHON_FORCE_VERSION", "latest")
     monkeypatch.setenv("PYRIGHT_PYTHON_PYLANCE_VERSION", "latest")
-    environment = tool_environment()
-    assert environment["PYRIGHT_PYTHON_FORCE_VERSION"] == "1.1.411"
-    assert environment["PYRIGHT_PYTHON_USE_BUNDLED_PYRIGHT"] == "1"
-    assert environment["PYRIGHT_PYTHON_GLOBAL_NODE"] == "1"
-    assert environment["PYRIGHT_PYTHON_NODEJS_WHEEL"] == "0"
-    assert "PYRIGHT_PYTHON_PYLANCE_VERSION" not in environment
+    monkeypatch.setenv("PATH", "bin" + os.pathsep + os.environ["PATH"])
+    before = os.environ.copy()
+    assert main(["check"]) == 0
+    assert os.environ == before
+
+
+@pytest.mark.parametrize("name", ["ruff", "pyright"])
+def test_stalled_probe_reports_executable_and_recovery(
+    consumer: Path,
+    version_tools: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    executable = consumer / "bin" / name
+    executable.write_text("#!/bin/sh\nsleep 60\n")
+    monkeypatch.setattr(versions, "_PROBE_TIMEOUT", 1)
+    assert main(["check"]) == 1
+    message = capsys.readouterr().err
+    assert f"{executable} --version timed out" in message
+    assert "locked development dependencies" in message
+    assert "Traceback" not in message
+    if name == "ruff":
+        assert not version_tools.exists()
 
 
 def test_missing_node_stops_real_pyright_before_nodeenv(

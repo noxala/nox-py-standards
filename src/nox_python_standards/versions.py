@@ -1,11 +1,13 @@
 # src/nox_python_standards/versions.py
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 from typing import cast
 
@@ -13,22 +15,83 @@ from nox_python_standards.config import Configuration, resource, table
 from nox_python_standards.repository import StandardsError
 
 _VERSION = r"([0-9]+\.[0-9]+\.[0-9]+)"
+_PROBE_TIMEOUT = 10
+_RECOVERY = "Check PATH and reinstall the locked development dependencies."
 
 
 def tool_environment() -> dict[str, str]:
     environment = os.environ.copy()
-    # Use bundled Pyright; Node availability is checked before launching its probe.
+    # Both lookups must interpret "../bin" (and empty entries) from the caller,
+    # even though the Python launcher looks up Node again from the Git root.
+    caller = Path.cwd()
+    environment["PATH"] = os.pathsep.join(
+        str(caller / entry) for entry in os.get_exec_path(environment)
+    )
+    environment.pop("PYRIGHT_PYTHON_FORCE_VERSION", None)
+    environment.pop("PYRIGHT_PYTHON_PYLANCE_VERSION", None)
+    environment.pop("PYTHONPATH", None)
     environment.update(
         {
-            "PYRIGHT_PYTHON_FORCE_VERSION": release_pins()["pyright"],
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "NODE_DISABLE_COMPILE_CACHE": "1",
             "PYRIGHT_PYTHON_USE_BUNDLED_PYRIGHT": "1",
             "PYRIGHT_PYTHON_GLOBAL_NODE": "1",
             "PYRIGHT_PYTHON_NODEJS_WHEEL": "0",
             "PYRIGHT_PYTHON_IGNORE_WARNINGS": "1",
+            # Even if the bundle disappears after preflight, the launcher
+            # cannot create its cache directory or reach npm under a device.
+            "PYRIGHT_PYTHON_CACHE_DIR": os.devnull,
         }
     )
-    environment.pop("PYRIGHT_PYTHON_PYLANCE_VERSION", None)
     return environment
+
+
+def _require_pyright_runtime(executable: Path, path: str) -> None:
+    if shutil.which("node", path=path) is None:
+        raise StandardsError(
+            f"{executable}: Node.js must be installed on PATH before checking Pyright"
+        )
+    # Inspect the selected virtual environment, which can differ from our own.
+    prefix = executable.resolve().parent.parent
+    if (prefix / "pyvenv.cfg").is_file() and not any(
+        entry.is_file()
+        for entry in prefix.glob("lib/python*/site-packages/pyright/dist/index.js")
+    ):
+        raise StandardsError(
+            f"{executable}: missing bundled Pyright (pyright/dist/index.js). "
+            f"{_RECOVERY}"
+        )
+
+
+def _probe_version(executable: Path, root: Path, environment: dict[str, str]) -> str:
+    command = f"{executable} --version"
+    try:
+        with subprocess.Popen(
+            [executable, "--version"],
+            cwd=root,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        ) as probe:
+            try:
+                output, _ = probe.communicate(timeout=_PROBE_TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
+                # Pyright waits on a Node child. Stop both on timeout.
+                with suppress(ProcessLookupError):
+                    os.killpg(probe.pid, signal.SIGKILL)
+                raise StandardsError(
+                    f"{command} timed out after {_PROBE_TIMEOUT}s. {_RECOVERY}"
+                ) from exc
+    except OSError as exc:
+        raise StandardsError(f"{command} failed: {exc}. {_RECOVERY}") from exc
+    if probe.returncode:
+        raise StandardsError(
+            f"{command} failed with exit status {probe.returncode}. {_RECOVERY}"
+        )
+    return output.strip()
 
 
 def group_values(
@@ -102,33 +165,20 @@ def check_versions(configuration: Configuration) -> None:
                 "Update dependencies deliberately; "
                 "Ruff approval requires manual review."
             )
+    environment = tool_environment()
     for name, expected in supported.items():
-        located = shutil.which(name)
+        located = shutil.which(name, path=environment["PATH"])
         if located is None:
-            raise StandardsError(
-                f"Could not find {name!r} on PATH; "
-                "install locked development dependencies"
-            )
-        # GLOBAL_NODE prefers PATH but falls back to installing nodeenv if absent.
-        if name == "pyright" and shutil.which("node") is None:
-            raise StandardsError(
-                "Node.js must be installed on PATH; no downloads are attempted"
-            )
-        try:
-            # Only probe versions. Never format, lint, typecheck or install tools.
-            output = subprocess.check_output(
-                [str(Path(located).absolute()), "--version"],
-                cwd=configuration.root,
-                text=True,
-                stderr=subprocess.STDOUT,
-                env=tool_environment(),
-            ).strip()
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise StandardsError(f"{name} --version failed: {exc}") from exc
+            raise StandardsError(f"Could not find {name!r} on PATH. {_RECOVERY}")
+        executable = Path(located)
+        if name == "pyright":
+            _require_pyright_runtime(executable, environment["PATH"])
+        output = _probe_version(executable, configuration.root, environment)
         actual = re.fullmatch(
             rf"{name}\s+{_VERSION}(?:[ \t].*)?", output, re.IGNORECASE
         )
         if actual is None or actual.group(1) != expected:
             raise StandardsError(
-                f"{name} executable mismatch: expected {expected}; actual {output!r}"
+                f"{executable} --version mismatch: expected {expected}, "
+                f"got {output!r}. {_RECOVERY}"
             )
