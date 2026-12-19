@@ -254,6 +254,11 @@ def test_version_does_not_need_consumer_policy(tmp_path: Path, command: str) -> 
         ("![Guide](AGENTS.md)", False),
         ("| A | B |\n| --- | --- |\n| [Read | guide](AGENTS.md) |", False),
         ("[Guide][read\n\nfirst]\n\n[read first]: AGENTS.md", False),
+        ("- [Guide\n- continued](AGENTS.md)", False),
+        ("[Guide\n> continued](AGENTS.md)", False),
+        ("- [Guide\n  continued](AGENTS.md)", True),
+        ("> [Guide\n> continued](AGENTS.md)", True),
+        ("| Task | Read |\n| --- | --- |\n| A | Pending | [Guide](AGENTS.md) |", False),
     ],
 )
 def test_complete_compact_documentation_example(

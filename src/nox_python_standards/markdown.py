@@ -24,7 +24,10 @@ _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _BLOCK_BOUNDARY_RE = re.compile(
     r" {0,3}(?:#{1,6}(?:[ \t].*)?|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"
 )
-_TABLE_BLOCK_RE = re.compile(r" {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))")
+_LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
+_LIST_PREFIX_RE = re.compile(rf"([ \t]*)({_LIST_MARKER})([ \t]+|$)")
+_QUOTE_PREFIX_RE = re.compile(r"([ \t]*)>[ \t]?")
+_TABLE_BLOCK_RE = re.compile(rf" {{0,3}}(?:>|{_LIST_MARKER}(?:[ \t]|$))")
 _INLINE_EXAMPLE_RE = re.compile(r"`+|<!--")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t\r]*\n")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
@@ -372,28 +375,97 @@ def _pipe_cells(line: str) -> tuple[str, ...] | None:
     )
 
 
-def _table_boundary(line: str) -> bool:
+def _prose_boundary(line: str) -> bool:
     return (
-        not line.strip()
-        or _BLOCK_BOUNDARY_RE.fullmatch(line.rstrip("\r")) is not None
-        or _TABLE_BLOCK_RE.match(line) is not None
+        not line.strip() or _BLOCK_BOUNDARY_RE.fullmatch(line.rstrip("\r")) is not None
     )
 
 
+def _table_boundary(line: str) -> bool:
+    return _prose_boundary(line) or _TABLE_BLOCK_RE.match(line) is not None
+
+
+def _quote_content(line: str, *, item_indent: int = 0) -> tuple[int, str]:
+    depth = 0
+    offset = 0
+    while (marker := _QUOTE_PREFIX_RE.match(line, offset)) is not None:
+        indent = len(marker.group(1).expandtabs(4))
+        if indent > item_indent + 3:
+            break
+        if indent > 3:
+            item_indent = 0
+        depth += 1
+        offset = marker.end()
+    return depth, line[offset:]
+
+
+def _list_content(
+    line: str, *, item_indent: int, continuing: bool
+) -> tuple[int, str] | None:
+    match = _LIST_PREFIX_RE.match(line)
+    if match is None:
+        return None
+    indent = len(match.group(1).expandtabs(4))
+    if indent > item_indent + 3:
+        return None
+    marker = match.group(2)
+    content = line[match.end() :]
+    # A sibling can use any ordinal. Interrupting a paragraph to open a list
+    # needs content and, for an ordered list, starts with 1.
+    if continuing and indent >= item_indent:
+        if not content or (marker[-1] in ".)" and int(marker[:-1]) != 1):
+            return None
+    marker_end = indent + len(marker)
+    content_indent = len(line[: match.end()].expandtabs(4))
+    if content_indent > marker_end + 4:
+        return marker_end + 1, line[match.start(3) + 1 :]
+    return max(content_indent, marker_end + 1), content
+
+
 def _prose_blocks(text: str) -> Iterator[str]:
-    """Keep the original lines when blank lines, headings or rules end a paragraph."""
-    lines = text.splitlines(keepends=True)
-    start = 0
-    for index, line in enumerate(lines):
-        body = line.rstrip("\r\n")
-        if body.strip() and _BLOCK_BOUNDARY_RE.fullmatch(body) is None:
-            continue
-        if start < index:
-            yield "".join(lines[start:index])
-        yield line
-        start = index + 1
-    if start < len(lines):
-        yield "".join(lines[start:])
+    """Yield inline text within each paragraph, keeping the original line breaks."""
+    paragraph: list[str] = []
+    quote_depth = 0
+    item_indent = 0
+    for line in text.splitlines(keepends=True):
+        raw = line.rstrip("\r\n")
+        depth, body = _quote_content(raw, item_indent=item_indent)
+        enters_quote = depth > quote_depth
+        standalone = _prose_boundary(body)
+        item = None
+        if not standalone:
+            item = _list_content(
+                body,
+                item_indent=0 if enters_quote else item_indent,
+                continuing=bool(paragraph) and not enters_quote,
+            )
+        starts_container = enters_quote or item is not None
+        if starts_container or standalone:
+            item_indent = 0
+        while item is not None:
+            width, body = item
+            item_indent += width
+            inner_depth, body = _quote_content(body)
+            depth += inner_depth
+            standalone = _prose_boundary(body)
+            item = (
+                None
+                if standalone
+                else _list_content(body, item_indent=0, continuing=False)
+            )
+
+        if starts_container or standalone:
+            if paragraph:
+                yield "".join(paragraph)
+                paragraph.clear()
+            quote_depth = depth
+        content = body + line[len(raw) :]
+        if standalone:
+            yield content
+        else:
+            paragraph.append(content)
+    if paragraph:
+        yield "".join(paragraph)
 
 
 def _table_spans(
@@ -440,7 +512,7 @@ def _link_scopes(text: str) -> Iterator[str]:
         yield from table.columns
         assert table.rows is not None
         for row in table.rows:
-            yield from row
+            yield from row[: len(table.columns)]
         cursor = end
     yield from _prose_blocks("\n".join(lines[cursor:]))
 

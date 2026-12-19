@@ -216,6 +216,23 @@ def test_link_list_remains_valid_without_table_rules(catalog_consumer: Path) -> 
     assert main([]) == 0
 
 
+def test_simple_catalog_counts_only_rendered_table_links(
+    catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = catalog_consumer / "pyproject.toml"
+    config.write_text(
+        _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
+    )
+    (catalog_consumer / "docs/README.md").write_text(
+        "| Task | Read |\n| --- | --- |\n"
+        "| A | [Plan](PLAN.md) | [Guide](GUIDE.md) |\n"
+        "| B | [History](HISTORY.md) |\n"
+    )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "docs/GUIDE.md is not represented" in error
+
+
 def test_required_columns_default_to_all_columns(
     catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

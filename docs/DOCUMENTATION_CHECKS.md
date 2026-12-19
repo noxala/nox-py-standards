@@ -61,12 +61,14 @@ such as `## Routes`, or immediately after another definition. For example, leave
 a blank line between `[Guide][route]` and its definition so the definition can
 resolve both the paragraph link and any references in table cells.
 
-Labels may span lines within a paragraph and contain inline code. Reference labels
-ignore case and normalize whitespace. A link inside a table stays within one cell.
+Labels may span lines within a paragraph, including inside a list item or
+blockquote, and contain inline code. Reference labels ignore case and normalize
+whitespace. A table link stays within one cell under the header. Excess cells
+contribute no links. Configured catalog and router rules check every row's width.
 For an inline link, whitespace around the destination and before its closing
 parenthesis may include line breaks within the same paragraph. The first valid
-reference definition wins. An unused
-definition contributes no route and its target is ignored. A used undefined
+reference definition wins. An unused definition contributes no route and its
+target is ignored. A used undefined
 reference reports `undefined link reference`. An invalid destination reports a
 malformed link. A single-line title in single quotes, double quotes, or parentheses
 needs whitespace after the destination. Local image destinations are checked for
