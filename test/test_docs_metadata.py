@@ -193,12 +193,20 @@ def test_paths_outside_the_configured_section_do_not_count(
     assert "path group 'tests' must declare" in capsys.readouterr().err
 
 
-def test_groups_can_select_metadata_fields_or_sections(metadata_consumer: Path) -> None:
+@pytest.mark.parametrize("comment", ["", "<!-- `pkg/absent.py` --> "])
+def test_groups_can_select_metadata_fields_or_sections(
+    metadata_consumer: Path, comment: str
+) -> None:
     (metadata_consumer / "pyproject.toml").write_text(
-        _POLICY.replace('section = "Code and tests"', 'field = "Authority"', 1)
+        _POLICY.replace('section = "Code and tests"', 'field = "Authority"', 1).replace(
+            'fields = ["Status", "Read when"]',
+            'fields = ["Status", "Read when"]\npath-fields = ["Authority"]',
+        )
     )
     (metadata_consumer / "docs/FLOW.md").write_text(
-        _WORKFLOW.replace("- `pkg/worker.py::handler`\n", "")
+        _WORKFLOW.replace("- `pkg/worker.py::handler`\n", "").replace(
+            "Authority: ", f"Authority: {comment}"
+        )
     )
     assert main([]) == 0
 

@@ -89,6 +89,7 @@ def test_missing_docs_policy_is_not_a_silent_pass(consumer: Path) -> None:
                 "GUIDE.md?query",
                 "GUIDE.md#",
                 "GUIDE.md# ",
+                "GUIDE.md%23details",
                 "docs%2F..%2FGUIDE.md",
                 "*.md",
                 "source.py",

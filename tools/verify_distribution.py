@@ -53,7 +53,7 @@ def verify_docs_cli(environment: Path, consumer: Path, env: dict[str, str]) -> N
         'name = "tests"\nsection = "Details"\ninclude = ["checks/**/*.py"]\n'
     )
     (consumer / "AGENTS.md").write_text(
-        "# Guide\n[Details][guide]\n[guide]: docs/GUIDE.md#details\n"
+        "# Guide\n[Details][guide]\n\n[guide]: docs/GUIDE.md#details\n"
         "`[Example](absent.md)`\n"
         "## Routes\n| Task | Read | Source |\n| --- | --- | --- |\n"
         "| Example | [guide][] | `__init__.py` |\n"
@@ -140,12 +140,10 @@ def verify_docs_cli(environment: Path, consumer: Path, env: dict[str, str]) -> N
         raise RuntimeError("Failed catalog table check modified consumer files")
     catalog.write_bytes(before[catalog])
     guide = consumer / "AGENTS.md"
-    guide.write_text(
-        before[guide]
-        .decode()
-        .replace("[Details][guide]", "Guide pending")
-        .replace("[guide][]", "Guide pending")
-    )
+    # Removing this one blank line moves the definition into the paragraph.
+    # Both reference occurrences then render as text (GFM example 182).
+    invalid_guide = before[guide].decode().replace("\n\n[guide]:", "\n[guide]:")
+    guide.write_text(invalid_guide)
     navigation_failure = subprocess.run(
         [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
     )
@@ -153,11 +151,15 @@ def verify_docs_cli(environment: Path, consumer: Path, env: dict[str, str]) -> N
         navigation_failure.returncode != 1
         or "requires a navigation link to docs/GUIDE.md#details"
         not in navigation_failure.stderr
-        or "row 1 column 'Read'" not in navigation_failure.stderr
+        or "AGENTS.md Routes row 1 column 'Read' must contain a local Markdown document"
+        not in navigation_failure.stderr
     ):
         raise RuntimeError(
-            f"Installed navigation rules did not fail: {navigation_failure}"
+            f"Installed navigation rules accepted a paragraph definition: "
+            f"{navigation_failure}"
         )
+    if guide.read_text() != invalid_guide:
+        raise RuntimeError("Failed navigation check modified consumer files")
     guide.write_bytes(before[guide])
     config = consumer / "pyproject.toml"
     config.write_text(before[config].decode().replace(', "docs/GUIDE.md"', ""))

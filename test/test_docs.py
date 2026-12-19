@@ -274,6 +274,10 @@ def test_catalog_requires_focused_documents_to_be_discoverable(tmp_path: Path) -
         "`[Persistence][ref]`\n[ref]: architecture/persistence.md",
         "```md\n[Persistence](architecture/persistence.md)\n```",
         "~~~md\n[Persistence](architecture/persistence.md)\n~~~",
+        "![Persistence](architecture/persistence.md)",
+        "[Persistence](architecture/persistence.md#absent)",
+        "<!-- [Persistence](architecture/persistence.md) -->",
+        "[Persistence][route]\n[route]: architecture/persistence.md",
     ],
 )
 def test_catalog_requires_rendered_links(tmp_path: Path, replacement: str) -> None:
@@ -305,11 +309,15 @@ def test_catalog_accepts_rendered_reference_links(tmp_path: Path, usage: str) ->
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_unused_reference_cannot_index_a_cataloged_subtree(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "route",
+    ["[unused]: 0001-old-decision.md", "![Decision](0001-old-decision.md)"],
+)
+def test_subtree_index_requires_a_navigable_link(tmp_path: Path, route: str) -> None:
     _write_valid_repository(tmp_path)
     _write(
         tmp_path / "docs/adr/README.md",
-        "# ADRs\n\n[unused]: 0001-old-decision.md\n",
+        f"# ADRs\n\n{route}\n",
     )
     result = _run_checker(tmp_path)
     assert result.returncode == 1
@@ -533,6 +541,7 @@ def test_navigation_requires_every_configured_entry_link(
         "[directory](docs/workflows/)",
         "![workflow](docs/workflows/example.md)",
         "[workflow](docs/workflows/example.md#absent)",
+        "<!-- [workflow](docs/workflows/example.md) -->",
     ],
 )
 def test_router_requires_a_real_document_link_in_each_configured_column(
@@ -676,7 +685,13 @@ def test_required_fragment_cannot_be_substituted_with_a_different_link(
 
 
 @pytest.mark.parametrize(
-    "route", ["[domain]: ../DOMAIN.md#domain", "![Domain](../DOMAIN.md#domain)"]
+    "route",
+    [
+        "[domain]: ../DOMAIN.md#domain",
+        "![Domain](../DOMAIN.md#domain)",
+        "<!-- [Domain](../DOMAIN.md#domain) -->",
+        "[Domain][route]\n[route]: ../DOMAIN.md#domain",
+    ],
 )
 def test_definitions_and_images_cannot_satisfy_required_navigation(
     navigable_repository: Path, route: str
@@ -743,25 +758,99 @@ def test_policy_documents_cannot_exclude_their_own_links(
     assert f"{source} has broken link: absent.md" in result.stderr
 
 
+@pytest.mark.parametrize("task", ["Persistence", "*`sync`*"])
 def test_router_link_requirement_applies_to_later_rows(
-    navigable_repository: Path,
+    navigable_repository: Path, task: str
 ) -> None:
     path = navigable_repository / "ARCHITECTURE.md"
     path.write_text(
         path.read_text().replace(
-            "[guide](docs/architecture/persistence.md)", "Guide pending"
+            "| Persistence | [guide](docs/architecture/persistence.md) | "
+            "`db_models/` |",
+            f"{task} | Guide pending | `db_models/`\n"
+            "| Later | Also pending | `db_models/` |",
         )
     )
     result = _run_checker(navigable_repository)
     assert result.returncode == 1
     assert "row 2 column 'Read' must contain" in result.stderr
+    assert "row 3 column 'Read' must contain" in result.stderr
 
 
-def test_router_source_tokens_support_file_symbols(navigable_repository: Path) -> None:
+@pytest.mark.parametrize(
+    ("body", "diagnostic"),
+    [
+        ("Task | Read\nA | Read next\n", "and a delimiter row"),
+        ("Task | Read\n--- | ---\n", "has no task rows"),
+        ("Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\n", None),
+        (
+            "Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\n\n"
+            "Task | Read\n--- | ---\nB | Pending\n",
+            "table 2 row 1 column 'Read' must contain",
+        ),
+        (
+            "Task | Read\n--- | ---\nA | [Read](docs/DOMAIN.md)\nB\n",
+            "row 2 contains missing or extra cells",
+        ),
+    ],
+)
+def test_router_tables_use_the_configured_shape(
+    tmp_path: Path, body: str, diagnostic: str | None
+) -> None:
+    _write_valid_repository(tmp_path)
+    _write(
+        tmp_path / "pyproject.toml",
+        _COMO_POLICY.replace(
+            'columns = ["Task", "Read", "Implementation authority"]',
+            'columns = ["Task", "Read"]\nlink-columns = ["Read"]',
+        ),
+    )
+    _write(tmp_path / "ARCHITECTURE.md", f"# Architecture\n\n## Task router\n\n{body}")
+    result = _run_checker(tmp_path)
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize(
+    "delimiter",
+    ["", "| --- | -- | --- |\n", "| --- | --- <!-- note --> | --- |\n"],
+    ids=["missing", "short", "commented"],
+)
+@pytest.mark.parametrize("malformed_first", [True, False])
+def test_router_reports_invalid_delimiters_alongside_a_valid_table(
+    navigable_repository: Path, delimiter: str, malformed_first: bool
+) -> None:
+    router = navigable_repository / "ARCHITECTURE.md"
+    original = router.read_text()
+    header = "| Task | Read | Implementation authority |\n"
+    malformed = header + delimiter + "| Missing | Pending | `db_models/` |\n\n"
+    if malformed_first:
+        updated = original.replace(header, malformed + header, 1)
+    else:
+        updated = original.replace("## System", malformed + "## System", 1)
+    router.write_text(updated)
+
+    result = _run_checker(navigable_repository)
+    table = 1 if malformed_first else 2
+    assert result.returncode == 1
+    assert (
+        f"ARCHITECTURE.md Task router table {table} requires a table header"
+        in result.stderr
+    )
+    assert "and a delimiter row with at least three hyphens per column" in result.stderr
+
+
+@pytest.mark.parametrize("comment", ["", "<!-- `application/absent.py` --> "])
+def test_router_source_tokens_support_file_symbols(
+    navigable_repository: Path, comment: str
+) -> None:
     path = navigable_repository / "ARCHITECTURE.md"
     path.write_text(
         path.read_text().replace(
-            "`application/example.py`", "`application/example.py::symbol`"
+            "`application/example.py`", f"{comment}`application/example.py::symbol`"
         )
     )
     result = _run_checker(navigable_repository)

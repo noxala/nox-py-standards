@@ -113,22 +113,89 @@ def test_external_urls_and_fenced_examples_are_not_fetched(docs_consumer: Path) 
 def test_encoded_paths_reference_links_and_non_markdown_fragments(
     docs_consumer: Path,
 ) -> None:
-    _write(docs_consumer, "docs/with space.md", "# Déjà vu\n")
+    _write(docs_consumer, "docs/with space.md", "# Déjà vu <!-- heading note -->\n")
     _write(docs_consumer, "src/example.py", "VALUE = 1\n")
     _write(
         docs_consumer,
         "AGENTS.md",
         "# Guide\n[Space](docs/with%20space.md#d%C3%A9j%C3%A0-vu)\n"
-        "[Code](src/example.py#L1)\n[Guide][Details]\n"
+        "[Code](src/example.py#L1)\n[Guide][Details]\n\n"
         '[Details]: docs/GUIDE.md#details-1 "Title"\n'
         "[details][]\n",
     )
     assert main([]) == 0
 
 
-def test_local_image_links_are_checked(docs_consumer: Path) -> None:
-    _write(docs_consumer, "README.md", "# Package\n![Missing](missing.png)\n")
+@pytest.mark.parametrize(
+    ("link", "path"),
+    [
+        ("![Missing](missing.png)", "missing.png"),
+        ("![Missing](\n missing.png\n)", "missing.png"),
+        ('[Missing](\n missing.md\n "Guide"\n)', "missing.md"),
+    ],
+)
+def test_missing_local_destinations_are_reported(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], link: str, path: str
+) -> None:
+    _write(docs_consumer, "README.md", f"# Package\n{link}\n")
     assert main([]) == 1
+    assert f"README.md has broken link: {path}" in capsys.readouterr().err
+
+
+def test_encoded_hash_preserves_filename_and_cannot_satisfy_heading(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = docs_consumer / "pyproject.toml"
+    with config.open("a") as stream:
+        stream.write(
+            '\n[[tool.nox-python-standards.docs.navigation]]\npath = "AGENTS.md"\n'
+            'targets = ["docs/GUIDE.md#details", "docs/with%23hash.md"]\n'
+        )
+    _write(docs_consumer, "docs/with#hash.md", "# Hash\n")
+    _write(docs_consumer, "docs/GUIDE.md#details", "# Literal filename\n")
+    guide = "# Guide\n[Heading](docs/GUIDE.md#details)\n[Hash](docs/with%23hash.md)\n"
+    _write(docs_consumer, "AGENTS.md", guide)
+    assert main([]) == 0
+    capsys.readouterr()
+    _write(
+        docs_consumer,
+        "AGENTS.md",
+        guide.replace("GUIDE.md#details", "GUIDE.md%23details"),
+    )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "requires a navigation link to docs/GUIDE.md#details" in error
+    assert "broken link" not in error
+
+
+@pytest.mark.parametrize("from_policy", [False, True])
+@pytest.mark.parametrize(
+    ("escape", "reason"), [("%00", "contains a NUL byte"), ("%FF", "must encode UTF-8")]
+)
+def test_invalid_link_bytes_fail_without_a_traceback(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    from_policy: bool,
+    escape: str,
+    reason: str,
+) -> None:
+    destination = f"docs/{escape}.md"
+    if from_policy:
+        config = docs_consumer / "pyproject.toml"
+        with config.open("a") as stream:
+            stream.write(
+                '\n[[tool.nox-python-standards.docs.navigation]]\npath = "AGENTS.md"\n'
+                f'targets = ["{destination}"]\n'
+            )
+    else:
+        _write(docs_consumer, "AGENTS.md", f"# Guide\n[Invalid]({destination})\n")
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert destination in error
+    assert reason in error
+    assert "Traceback" not in error
+    assert _snapshot(docs_consumer) == before
 
 
 def test_parent_and_symlink_escapes_are_rejected(
@@ -179,9 +246,30 @@ def test_version_does_not_need_consumer_policy(tmp_path: Path, command: str) -> 
     assert result.stderr == ""
 
 
-def test_complete_compact_documentation_example(docs_consumer: Path) -> None:
+@pytest.mark.parametrize(
+    ("route", "navigable"),
+    [
+        ("[Guide](AGENTS.md)", True),
+        ('[Guide](\n AGENTS.md\n "Start here"\n)', True),
+        ("![Guide](AGENTS.md)", False),
+        ("| A | B |\n| --- | --- |\n| [Read | guide](AGENTS.md) |", False),
+        ("[Guide][read\n\nfirst]\n\n[read first]: AGENTS.md", False),
+    ],
+)
+def test_complete_compact_documentation_example(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    route: str,
+    navigable: bool,
+) -> None:
     policy = Path(__file__).resolve().parents[1] / "docs/examples/compact.toml"
     _write(docs_consumer, "pyproject.toml", policy.read_text())
+    _write(docs_consumer, "README.md", f"# Package\n\n{route}\n")
     before = _snapshot(docs_consumer)
-    assert main([]) == 0
+    assert main([]) == (0 if navigable else 1)
+    if not navigable:
+        assert (
+            "README.md requires a navigation link to AGENTS.md"
+            in capsys.readouterr().err
+        )
     assert _snapshot(docs_consumer) == before
