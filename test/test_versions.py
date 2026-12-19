@@ -151,6 +151,46 @@ def test_probe_overrides_are_confined_to_child(
     assert os.environ == before
 
 
+@pytest.mark.parametrize("copied", [False, True], ids=["uv", "venv-copies"])
+@pytest.mark.parametrize(
+    ("selected", "other"),
+    [("python3.14t", "python3.14"), ("python3.14", "python3.14t")],
+)
+def test_pyright_requires_the_selected_interpreters_bundle(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    copied: bool,
+    selected: str,
+    other: str,
+) -> None:
+    # Exercise both layouts even on CI hosts with only one Python build.
+    source = consumer / "base interpreter" / selected
+    source.parent.mkdir()
+    source.touch()
+    python = consumer / "bin/python"
+    if copied:
+        python.touch()
+        settings = f"version = 3.14.10\nexecutable = {source}\n"
+    else:
+        python.symlink_to(source)
+        settings = "version_info = 3.14.10\n"
+    (consumer / "pyvenv.cfg").write_text(settings)
+
+    entry = Path("site-packages/pyright/dist/index.js")
+    leftover = consumer / "lib" / other
+    (leftover / entry).parent.mkdir(parents=True)
+    (leftover / entry).touch()
+    active = consumer / "lib" / selected
+    assert main(["check"]) == 1
+    assert f"missing bundled Pyright at {active / entry}" in capsys.readouterr().err
+    assert version_tools.read_text().splitlines() == ["ruff --version"]
+
+    leftover.rename(active)
+    assert main(["check"]) == 0
+    assert version_tools.read_text().splitlines()[-1] == "pyright --version"
+
+
 @pytest.mark.parametrize("name", ["ruff", "pyright"])
 def test_stalled_probe_reports_executable_and_recovery(
     consumer: Path,

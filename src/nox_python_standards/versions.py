@@ -58,6 +58,16 @@ def _probe_environment(root: Path) -> tuple[Path, dict[str, str]]:
     return root, environment
 
 
+def _venv_interpreter_name(prefix: Path, settings: str) -> str:
+    # Both Python 3.14 builds record the same version. uv links bin/python
+    # to python3.14 or python3.14t. venv --copies records the original path.
+    python = prefix / "bin/python"
+    if python.is_symlink():
+        return python.resolve().name
+    recorded = re.search(r"^executable[ \t]*=[ \t]*(.+)$", settings, re.MULTILINE)
+    return Path(recorded.group(1)).name if recorded else python.name
+
+
 def _require_pyright_runtime(executable: Path, path: str) -> None:
     if shutil.which("node", path=path) is None:
         raise StandardsError(
@@ -70,16 +80,20 @@ def _require_pyright_runtime(executable: Path, path: str) -> None:
     config = prefix / "pyvenv.cfg"
     if not config.is_file():
         return
+    settings = config.read_text(encoding="utf-8")
     version = re.search(
         r"^version(?:_info)?[ \t]*=[ \t]*([0-9]+\.[0-9]+)\b",
-        config.read_text(encoding="utf-8"),
+        settings,
         re.MULTILINE,
     )
     if version is None:
         raise StandardsError(
             f"{executable}: cannot determine Python version from {config}. {_RECOVERY}"
         )
-    library = prefix / "lib" / f"python{version.group(1)}"
+    library_name = f"python{version.group(1)}"
+    if _venv_interpreter_name(prefix, settings) == f"{library_name}t":
+        library_name += "t"
+    library = prefix / "lib" / library_name
     bundle = library / "site-packages/pyright/dist/index.js"
     if not bundle.is_file():
         raise StandardsError(

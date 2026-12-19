@@ -73,10 +73,11 @@ starts at the Git root. The same rule applies with `--root`.
 Suppose the project pins Pyright 1.1.411 but PATH selects 1.1.410. Even if
 1.1.411 is cached, the check reports the installed launcher's version and
 fails. The probe ignores forced version and Pylance overrides, suppresses
-update checks and uses only the wheel's bundled JavaScript. It checks for
-Node and the bundle for the Python version recorded in the selected launcher's
-`pyvenv.cfg`. A leftover bundle from an older Python installation cannot
-satisfy this check.
+update checks and uses only the wheel's bundled JavaScript. Before startup,
+it checks for Node and the bundle matching the selected launcher's Python
+version and build. For example, free-threaded Python 3.14 needs the bundle
+under `lib/python3.14t/`. A leftover bundle under `lib/python3.14/` or
+`lib/python3.13/` cannot satisfy this check.
 No npm installation, nodeenv setup or cache download is needed or attempted.
 Fix PATH or reinstall the locked development tools before retrying.
 
