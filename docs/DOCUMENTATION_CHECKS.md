@@ -62,7 +62,10 @@ a blank line between `[Guide][route]` and its definition so the definition can
 resolve both the paragraph link and any references in table cells.
 
 Labels may span lines within a paragraph and contain inline code. Reference labels
-ignore case and normalize whitespace. The first valid definition wins. An unused
+ignore case and normalize whitespace. A link inside a table stays within one cell.
+For an inline link, whitespace around the destination and before its closing
+parenthesis may include line breaks within the same paragraph. The first valid
+reference definition wins. An unused
 definition contributes no route and its target is ignored. A used undefined
 reference reports `undefined link reference`. An invalid destination reports a
 malformed link. A single-line title in single quotes, double quotes, or parentheses
@@ -329,6 +332,8 @@ table syntax as catalogs. Every table in the section must have the declared
 header, a delimiter row, and at least one task row with the expected number of
 nonempty cells. Use a blank line or a heading between tables. For example, a task
 row written as `B | Pending` after a valid two-column row is still checked.
+If a later table starts with the configured header and omits its delimiter row,
+the checker reports the missing delimiter on that table.
 Repository path tokens in that section must exist. Optional `link-columns` require
 at least one local link to an existing `.md` document in each named cell on every
 task row. Images, directories, source-file links, prose, and code tokens cannot

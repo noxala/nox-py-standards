@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from nox_python_standards.markdown import LocalLink, MarkdownLinks, markdown_tables
+from nox_python_standards.markdown import (
+    LocalLink,
+    MarkdownLinks,
+    heading_anchors,
+    markdown_tables,
+)
 
 
 def markdown_links(text: str) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
@@ -21,6 +26,9 @@ def markdown_links(text: str) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
         "[A `code` label][route]",
         "[A `code` label](docs/GUIDE.md#details)",
         "[A multiline\nlabel][route]",
+        "[Guide][\nroute\n]",
+        "[Guide](\n  docs/GUIDE.md#details\n)",
+        "[Guide](\n  <docs/GUIDE.md#details>\n  'Title'\n)",
         "[Guide](<docs/GUIDE.md#details> 'Title')",
         '[Guide](docs/GUIDE.md#details "Title (example)")',
         "[Guide](docs/GUIDE.md#details (Title))",
@@ -55,6 +63,8 @@ def test_rendered_links_resolve_destinations(usage: str) -> None:
         r"\[Example](absent.md)",
         r"\[Example][undefined]",
         "[Example\n\n](absent.md)",
+        "[Guide][two\n\nlines]\n\n[two lines]: absent.md",
+        "[Guide](\n\nabsent.md\n)",
         "[Example\n```\ncode\n```\n](absent.md)",
         "Prose <!-- [Example](absent.md) -->.",
         "<!--\n```\n[Example][undefined]\n-->\n",
@@ -174,6 +184,20 @@ def test_link_fragments_resolve_references_in_the_full_document_context() -> Non
     assert [link.destination for link in links] == ["guide.md#details"]
 
 
+@pytest.mark.parametrize(
+    "row", ["| [Label | text](absent.md) |", "| [Label][named | route] |"]
+)
+def test_links_cannot_span_table_cells(row: str) -> None:
+    text = "| Task | Read |\n| --- | --- |\n" + row + "\n\n[named | route]: absent.md\n"
+    assert markdown_links(text) == ((), ())
+
+
+def test_incomplete_link_does_not_consume_the_next_paragraph() -> None:
+    links, errors = markdown_links("[Incomplete](\n\n[Guide](guide.md)\n")
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+
+
 @pytest.mark.parametrize("syntax", ["![Guide](guide.md)", "![Guide][route]"])
 def test_images_are_distinguished_from_navigation(syntax: str) -> None:
     parsed = MarkdownLinks.create("[route]: guide.md")
@@ -185,6 +209,12 @@ def test_escaped_image_marker_preserves_a_normal_link() -> None:
     links, errors = markdown_links(r"\![Guide](guide.md)")
     assert not errors
     assert not links[0].is_image
+
+
+def test_heading_markers_require_whitespace_in_the_original_line() -> None:
+    assert heading_anchors(
+        "##<!-- TODO --> Details\n## Overview <!-- heading note -->\n"
+    ) == {"overview"}
 
 
 def test_categorized_pipe_tables_retain_cell_contents() -> None:
@@ -211,6 +241,7 @@ Doc | Status
         "| Doc | Status |\n| Guide | Current |\n",
         "| Doc | Status |\n| --- |\n",
         "| Doc | Status |\n| -- | --- |\n",
+        "| Doc | Status |\n| --- | --- <!-- note --> |\n| Guide | Current |\n",
         "```md\n| Doc |\n| --- |\n| Guide |\n```",
         "`\n| Doc |\n| --- |\n| Guide |\n`",
     ],

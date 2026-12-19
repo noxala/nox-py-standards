@@ -758,20 +758,23 @@ def test_policy_documents_cannot_exclude_their_own_links(
     assert f"{source} has broken link: absent.md" in result.stderr
 
 
+@pytest.mark.parametrize("task", ["Persistence", "*`sync`*"])
 def test_router_link_requirement_applies_to_later_rows(
-    navigable_repository: Path,
+    navigable_repository: Path, task: str
 ) -> None:
     path = navigable_repository / "ARCHITECTURE.md"
     path.write_text(
         path.read_text().replace(
             "| Persistence | [guide](docs/architecture/persistence.md) | "
             "`db_models/` |",
-            "Persistence | Guide pending | `db_models/`",
+            f"{task} | Guide pending | `db_models/`\n"
+            "| Later | Also pending | `db_models/` |",
         )
     )
     result = _run_checker(navigable_repository)
     assert result.returncode == 1
     assert "row 2 column 'Read' must contain" in result.stderr
+    assert "row 3 column 'Read' must contain" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -811,11 +814,43 @@ def test_router_tables_use_the_configured_shape(
         assert diagnostic in result.stderr
 
 
-def test_router_source_tokens_support_file_symbols(navigable_repository: Path) -> None:
+@pytest.mark.parametrize(
+    "delimiter",
+    ["", "| --- | -- | --- |\n", "| --- | --- <!-- note --> | --- |\n"],
+    ids=["missing", "short", "commented"],
+)
+@pytest.mark.parametrize("malformed_first", [True, False])
+def test_router_reports_invalid_delimiters_alongside_a_valid_table(
+    navigable_repository: Path, delimiter: str, malformed_first: bool
+) -> None:
+    router = navigable_repository / "ARCHITECTURE.md"
+    original = router.read_text()
+    header = "| Task | Read | Implementation authority |\n"
+    malformed = header + delimiter + "| Missing | Pending | `db_models/` |\n\n"
+    if malformed_first:
+        updated = original.replace(header, malformed + header, 1)
+    else:
+        updated = original.replace("## System", malformed + "## System", 1)
+    router.write_text(updated)
+
+    result = _run_checker(navigable_repository)
+    table = 1 if malformed_first else 2
+    assert result.returncode == 1
+    assert (
+        f"ARCHITECTURE.md Task router table {table} requires a table header"
+        in result.stderr
+    )
+    assert "and a delimiter row with at least three hyphens per column" in result.stderr
+
+
+@pytest.mark.parametrize("comment", ["", "<!-- implementation --> "])
+def test_router_source_tokens_support_file_symbols(
+    navigable_repository: Path, comment: str
+) -> None:
     path = navigable_repository / "ARCHITECTURE.md"
     path.write_text(
         path.read_text().replace(
-            "`application/example.py`", "`application/example.py::symbol`"
+            "`application/example.py`", f"{comment}`application/example.py::symbol`"
         )
     )
     result = _run_checker(navigable_repository)

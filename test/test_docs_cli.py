@@ -126,9 +126,20 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
     assert main([]) == 0
 
 
-def test_local_image_links_are_checked(docs_consumer: Path) -> None:
-    _write(docs_consumer, "README.md", "# Package\n![Missing](missing.png)\n")
+@pytest.mark.parametrize(
+    ("link", "path"),
+    [
+        ("![Missing](missing.png)", "missing.png"),
+        ("![Missing](\n missing.png\n)", "missing.png"),
+        ('[Missing](\n missing.md\n "Guide"\n)', "missing.md"),
+    ],
+)
+def test_missing_local_destinations_are_reported(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], link: str, path: str
+) -> None:
+    _write(docs_consumer, "README.md", f"# Package\n{link}\n")
     assert main([]) == 1
+    assert f"README.md has broken link: {path}" in capsys.readouterr().err
 
 
 def test_encoded_hash_preserves_filename_and_cannot_satisfy_heading(
@@ -235,9 +246,30 @@ def test_version_does_not_need_consumer_policy(tmp_path: Path, command: str) -> 
     assert result.stderr == ""
 
 
-def test_complete_compact_documentation_example(docs_consumer: Path) -> None:
+@pytest.mark.parametrize(
+    ("route", "navigable"),
+    [
+        ("[Guide](AGENTS.md)", True),
+        ('[Guide](\n AGENTS.md\n "Start here"\n)', True),
+        ("![Guide](AGENTS.md)", False),
+        ("| A | B |\n| --- | --- |\n| [Read | guide](AGENTS.md) |", False),
+        ("[Guide][read\n\nfirst]\n\n[read first]: AGENTS.md", False),
+    ],
+)
+def test_complete_compact_documentation_example(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    route: str,
+    navigable: bool,
+) -> None:
     policy = Path(__file__).resolve().parents[1] / "docs/examples/compact.toml"
     _write(docs_consumer, "pyproject.toml", policy.read_text())
+    _write(docs_consumer, "README.md", f"# Package\n\n{route}\n")
     before = _snapshot(docs_consumer)
-    assert main([]) == 0
+    assert main([]) == (0 if navigable else 1)
+    if not navigable:
+        assert (
+            "README.md requires a navigation link to AGENTS.md"
+            in capsys.readouterr().err
+        )
     assert _snapshot(docs_consumer) == before

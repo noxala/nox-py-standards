@@ -69,9 +69,16 @@ def catalog_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.mark.parametrize("comment", ["", "<!-- implementation --> "])
 def test_categorized_tables_preserve_qualifiers_paths_and_history(
-    catalog_consumer: Path,
+    catalog_consumer: Path, comment: str
 ) -> None:
+    path = catalog_consumer / "docs/README.md"
+    path.write_text(
+        path.read_text().replace(
+            "`src/example.py::symbol`", f"{comment}`src/example.py::symbol`"
+        )
+    )
     assert main([]) == 0
 
 

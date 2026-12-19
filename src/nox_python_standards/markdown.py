@@ -1,6 +1,7 @@
 # src/nox_python_standards/markdown.py
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 import re
@@ -11,7 +12,11 @@ _LINK_TITLE = (
     r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\((?:\\.|[^()\\\r\n])*\))"""
 )
 _LINK_TITLE_RE = re.compile(_LINK_TITLE)
-_INLINE_DESTINATION = rf"[ \t]*(?:<[^<>\r\n]*>|[^)\s]+)(?:[ \t]+{_LINK_TITLE})?[ \t]*"
+_LINK_WHITESPACE = r"[ \t\r\n]"
+_INLINE_DESTINATION = (
+    rf"{_LINK_WHITESPACE}*(?:<[^<>\r\n]*>|[^)\s]+)"
+    rf"(?:{_LINK_WHITESPACE}+{_LINK_TITLE})?{_LINK_WHITESPACE}*"
+)
 _LINK_RE = re.compile(
     rf"\[([^\[\]]*)\](?:\(({_INLINE_DESTINATION}|[^)\r\n]*)\)|\[([^\[\]]*)\])"
 )
@@ -43,7 +48,7 @@ type _Destination = tuple[LocalLink | None, str | None]
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MarkdownTable:
     columns: tuple[str, ...]
-    rows: tuple[tuple[str, ...], ...]
+    rows: tuple[tuple[str, ...], ...] | None
 
 
 def _blank(text: str) -> str:
@@ -186,7 +191,8 @@ def _parse_link_destination(target: str) -> _Destination:
     )
 
 
-def _read_references(text: str, visible: str) -> tuple[str, dict[str, _Destination]]:
+def _read_references(text: str) -> tuple[str, dict[str, _Destination]]:
+    visible = _without_inline_examples(text)
     references: dict[str, _Destination] = {}
     malformed: dict[str, _Destination] = {}
     rendered: list[str] = []
@@ -208,7 +214,7 @@ def _read_references(text: str, visible: str) -> tuple[str, dict[str, _Destinati
                     references.setdefault(label, _parse_link_destination(target))
                     rendered.append(_blank(line))
                     continue
-        rendered.append(visible_line)
+        rendered.append(line)
         at_block_start = (
             not body.strip() or _BLOCK_BOUNDARY_RE.fullmatch(body) is not None
         )
@@ -224,25 +230,30 @@ class MarkdownLinks:
     @classmethod
     def create(cls, text: str) -> MarkdownLinks:
         """Read link occurrences and the definitions used by this document's cells."""
-        clean = _without_block_examples(text)
-        visible, references = _read_references(clean, _without_inline_examples(clean))
-        links, errors = _read_links(clean, visible, references)
-        return cls(links=links, errors=errors, _references=references)
+        content, references = _read_references(_without_block_examples(text))
+        links: list[LocalLink] = []
+        errors: list[str] = []
+        for scope in _link_scopes(content):
+            scope_links, scope_errors = _read_links(scope, references)
+            links.extend(scope_links)
+            errors.extend(scope_errors)
+        return cls(links=tuple(links), errors=tuple(errors), _references=references)
 
     def in_cell(self, text: str) -> tuple[LocalLink, ...]:
-        links, _ = _read_links(text, _without_inline_examples(text), self._references)
+        links, _ = _read_links(text, self._references)
         return links
 
 
 def _read_links(
-    text: str, visible: str, references: dict[str, _Destination]
+    text: str, references: dict[str, _Destination]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
+    visible = _without_inline_examples(text)
     links: list[LocalLink] = []
     errors: list[str] = []
 
     for match in _LINK_RE.finditer(visible):
         if _is_escaped(visible, match.start()) or _PARAGRAPH_BREAK_RE.search(
-            match.group(1)
+            match.group()
         ):
             continue
         prefix = ""
@@ -293,9 +304,9 @@ def _heading_slug(value: str) -> str:
 def heading_anchors(text: str) -> frozenset[str]:
     anchors: set[str] = set()
     slug_counts: dict[str, int] = {}
-    visible = _without_inline_examples(_without_block_examples(text), keep_code=True)
-    for match in _ATX_HEADING_RE.finditer(visible):
-        slug = _heading_slug(match.group(1))
+    for match in _ATX_HEADING_RE.finditer(_without_block_examples(text)):
+        content = _without_inline_examples(match.group(1), keep_code=True)
+        slug = _heading_slug(content)
         if len(slug) == 0:
             continue
         count = slug_counts.get(slug, 0)
@@ -330,7 +341,9 @@ def _path_from_code_token(token: str) -> str | None:
 
 
 def repo_paths_from_code_tokens(text: str) -> tuple[str, ...]:
-    visible = _without_inline_examples(_without_block_examples(text), keep_code=True)
+    # Section and field extraction already removed block examples. A cell can
+    # start with a comment and still contain an inline code token after it.
+    visible = _without_inline_examples(text, keep_code=True)
     paths = [
         relative_path
         for match in _BACKTICK_RE.finditer(visible)
@@ -360,37 +373,72 @@ def _pipe_cells(line: str) -> tuple[str, ...] | None:
     )
 
 
-def markdown_tables(text: str) -> tuple[MarkdownTable, ...]:
-    """Read pipe tables with delimiter rows; retain code tokens in cell values."""
-    clean = _without_block_examples(text)
-    lines = clean.splitlines()
-    visible = _without_inline_examples(clean).splitlines()
-    tables: list[MarkdownTable] = []
+def _table_boundary(line: str) -> bool:
+    return (
+        not line.strip()
+        or _BLOCK_BOUNDARY_RE.fullmatch(line.rstrip("\r")) is not None
+        or _TABLE_BLOCK_RE.match(line) is not None
+    )
+
+
+def _table_spans(
+    lines: list[str],
+    visible: list[str],
+    *,
+    expected_columns: tuple[str, ...] | None = None,
+) -> Iterator[tuple[int, int, MarkdownTable]]:
     index = 0
-    while index + 1 < len(lines):
-        header = _pipe_cells(visible[index])
-        separator = _pipe_cells(visible[index + 1])
-        if (
-            header is None
-            or separator is None
-            or len(header) != len(separator)
-            or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator)
-        ):
+    while index < len(lines):
+        line = lines[index]
+        columns = _pipe_cells(line)
+        # Visibility excludes example headers. Raw syntax defines the table shape.
+        if columns is None or "|" not in visible[index] or _table_boundary(line):
             index += 1
             continue
-        columns = _pipe_cells(lines[index])
-        assert columns is not None
+        separator = _pipe_cells(lines[index + 1]) if index + 1 < len(lines) else None
+        if (
+            separator is None
+            or len(columns) != len(separator)
+            or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator)
+        ):
+            if columns == expected_columns:
+                yield index, index + 1, MarkdownTable(columns=columns, rows=None)
+            index += 1
+            continue
+        start = index
         index += 2
         rows: list[tuple[str, ...]] = []
-        while index < len(lines):
+        while index < len(lines) and not _table_boundary(lines[index]):
             line = lines[index]
-            if (
-                not line.strip()
-                or _BLOCK_BOUNDARY_RE.fullmatch(visible[index])
-                or _TABLE_BLOCK_RE.match(visible[index])
-            ):
-                break
             rows.append(_pipe_cells(line) or (line.strip(),))
             index += 1
-        tables.append(MarkdownTable(columns=columns, rows=tuple(rows)))
-    return tuple(tables)
+        yield start, index, MarkdownTable(columns=columns, rows=tuple(rows))
+
+
+def _link_scopes(text: str) -> Iterator[str]:
+    lines = text.split("\n")
+    visible = _without_inline_examples(text).split("\n")
+    cursor = 0
+    for start, end, table in _table_spans(lines, visible):
+        yield from _PARAGRAPH_BREAK_RE.split("\n".join(lines[cursor:start]))
+        yield from table.columns
+        assert table.rows is not None
+        for row in table.rows:
+            yield from row
+        cursor = end
+    yield from _PARAGRAPH_BREAK_RE.split("\n".join(lines[cursor:]))
+
+
+def markdown_tables(
+    text: str, *, expected_columns: tuple[str, ...] | None = None
+) -> tuple[MarkdownTable, ...]:
+    """Read pipe tables and retain requested headers even without a delimiter."""
+    clean = _without_block_examples(text)
+    lines = clean.split("\n")
+    visible = _without_inline_examples(clean).split("\n")
+    return tuple(
+        table
+        for _, _, table in _table_spans(
+            lines, visible, expected_columns=expected_columns
+        )
+    )

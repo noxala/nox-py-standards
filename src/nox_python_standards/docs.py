@@ -185,6 +185,7 @@ def _check_catalog_tables(
     errors: list[str] = []
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}"
+        assert table.rows is not None
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue
@@ -336,14 +337,16 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
     section = markdown_section(documents.text(source), rule.section)
     if section is None:
         return [f"{source} is missing '## {rule.section}'"]
-    tables = markdown_tables(section)
+    tables = markdown_tables(section, expected_columns=rule.columns)
+    expected_table = (
+        f"requires a table header with columns {', '.join(rule.columns)} "
+        "and a delimiter row with at least three hyphens per column"
+    )
     errors: list[str] = []
     if not tables:
         errors.extend(
             [
-                f"{label} requires a table header with columns "
-                f"{', '.join(rule.columns)} "
-                "and a delimiter row",
+                f"{label} {expected_table}",
                 f"{label} has no task rows",
             ]
         )
@@ -351,6 +354,9 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
         table_label = f"{label} table {number}" if len(tables) > 1 else label
         if not table.rows:
             errors.append(f"{table_label} has no task rows")
+        if table.rows is None:
+            errors.append(f"{table_label} {expected_table}")
+            continue
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue
