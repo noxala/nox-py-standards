@@ -843,7 +843,7 @@ def test_router_reports_invalid_delimiters_alongside_a_valid_table(
     assert "and a delimiter row with at least three hyphens per column" in result.stderr
 
 
-@pytest.mark.parametrize("comment", ["", "<!-- implementation --> "])
+@pytest.mark.parametrize("comment", ["", "<!-- `application/absent.py` --> "])
 def test_router_source_tokens_support_file_symbols(
     navigable_repository: Path, comment: str
 ) -> None:

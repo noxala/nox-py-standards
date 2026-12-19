@@ -25,6 +25,7 @@ def markdown_links(text: str) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
         "[Guide][ ROUTE ]",
         "[A `code` label][route]",
         "[A `code` label](docs/GUIDE.md#details)",
+        "[A `multiline\ncode\nlabel`](docs/GUIDE.md#details)",
         "[A multiline\nlabel][route]",
         "[Guide][\nroute\n]",
         "[Guide](\n  docs/GUIDE.md#details\n)",
@@ -64,6 +65,7 @@ def test_rendered_links_resolve_destinations(usage: str) -> None:
         r"\[Example][undefined]",
         "[Example\n\n](absent.md)",
         "[Guide][two\n\nlines]\n\n[two lines]: absent.md",
+        "[Guide][two\n## Heading\nlines]\n\n[two ## Heading lines]: absent.md",
         "[Guide](\n\nabsent.md\n)",
         "[Example\n```\ncode\n```\n](absent.md)",
         "Prose <!-- [Example](absent.md) -->.",
@@ -127,6 +129,14 @@ def test_reference_definition_cannot_interrupt_a_paragraph() -> None:
 def test_first_valid_definition_wins_after_heading(first: str) -> None:
     text = f"{first}\n## Routes\n[ref]: guide.md\n[REF]: later.md\n\n[Guide][ref]"
     links, errors = markdown_links(text)
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+
+
+def test_code_delimiters_in_other_blocks_cannot_hide_a_reference_definition() -> None:
+    links, errors = markdown_links(
+        "[Guide][ref]\n\n`open\n## Heading\n[ref]: guide.md\nclose`"
+    )
     assert not errors
     assert [link.path_text for link in links] == ["guide.md"]
 
@@ -213,8 +223,9 @@ def test_escaped_image_marker_preserves_a_normal_link() -> None:
 
 def test_heading_markers_require_whitespace_in_the_original_line() -> None:
     assert heading_anchors(
-        "##<!-- TODO --> Details\n## Overview <!-- heading note -->\n"
-    ) == {"overview"}
+        "##<!-- TODO --> Details\n## De<!-- heading note -->tails\n"
+        "## Overview <!-- heading note -->\n"
+    ) == {"details", "overview"}
 
 
 def test_categorized_pipe_tables_retain_cell_contents() -> None:

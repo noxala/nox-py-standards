@@ -69,7 +69,7 @@ def catalog_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("comment", ["", "<!-- implementation --> "])
+@pytest.mark.parametrize("comment", ["", "<!-- `src/absent.py` --> "])
 def test_categorized_tables_preserve_qualifiers_paths_and_history(
     catalog_consumer: Path, comment: str
 ) -> None:

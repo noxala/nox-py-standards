@@ -109,7 +109,10 @@ def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
             cursor = opening.end()
             continue
         snippet = text[opening.start() : closing.end()]
-        rendered.append(snippet if keep_code and not is_comment else _blank(snippet))
+        if not keep_code:
+            rendered.append(_blank(snippet))
+        elif not is_comment:
+            rendered.append(snippet)
         cursor = closing.end()
     rendered.append(text[cursor:])
     return "".join(rendered)
@@ -192,18 +195,14 @@ def _parse_link_destination(target: str) -> _Destination:
 
 
 def _read_references(text: str) -> tuple[str, dict[str, _Destination]]:
-    visible = _without_inline_examples(text)
     references: dict[str, _Destination] = {}
     malformed: dict[str, _Destination] = {}
     rendered: list[str] = []
     at_block_start = True
-    offset = 0
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
-        visible_line = visible[offset : offset + len(line)]
-        offset += len(line)
         match = _REFERENCE_DEFINITION_RE.fullmatch(body) if at_block_start else None
-        if match is not None and visible_line[match.start(1) - 1] == "[":
+        if match is not None:
             label = _normalize_reference_label(match.group(1))
             if label:
                 try:
@@ -252,8 +251,8 @@ def _read_links(
     errors: list[str] = []
 
     for match in _LINK_RE.finditer(visible):
-        if _is_escaped(visible, match.start()) or _PARAGRAPH_BREAK_RE.search(
-            match.group()
+        if _is_escaped(text, match.start()) or _PARAGRAPH_BREAK_RE.search(
+            text, match.start(), match.end()
         ):
             continue
         prefix = ""
@@ -381,18 +380,36 @@ def _table_boundary(line: str) -> bool:
     )
 
 
+def _prose_blocks(text: str) -> Iterator[str]:
+    """Keep the original lines when blank lines, headings or rules end a paragraph."""
+    lines = text.splitlines(keepends=True)
+    start = 0
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        if body.strip() and _BLOCK_BOUNDARY_RE.fullmatch(body) is None:
+            continue
+        if start < index:
+            yield "".join(lines[start:index])
+        yield line
+        start = index + 1
+    if start < len(lines):
+        yield "".join(lines[start:])
+
+
 def _table_spans(
-    lines: list[str],
-    visible: list[str],
+    text: str,
     *,
     expected_columns: tuple[str, ...] | None = None,
 ) -> Iterator[tuple[int, int, MarkdownTable]]:
+    lines = text.split("\n")
+    visible = "".join(_without_inline_examples(block) for block in _prose_blocks(text))
+    visible_lines = visible.split("\n")
     index = 0
     while index < len(lines):
         line = lines[index]
         columns = _pipe_cells(line)
         # Visibility excludes example headers. Raw syntax defines the table shape.
-        if columns is None or "|" not in visible[index] or _table_boundary(line):
+        if columns is None or "|" not in visible_lines[index] or _table_boundary(line):
             index += 1
             continue
         separator = _pipe_cells(lines[index + 1]) if index + 1 < len(lines) else None
@@ -417,16 +434,15 @@ def _table_spans(
 
 def _link_scopes(text: str) -> Iterator[str]:
     lines = text.split("\n")
-    visible = _without_inline_examples(text).split("\n")
     cursor = 0
-    for start, end, table in _table_spans(lines, visible):
-        yield from _PARAGRAPH_BREAK_RE.split("\n".join(lines[cursor:start]))
+    for start, end, table in _table_spans(text):
+        yield from _prose_blocks("\n".join(lines[cursor:start]))
         yield from table.columns
         assert table.rows is not None
         for row in table.rows:
             yield from row
         cursor = end
-    yield from _PARAGRAPH_BREAK_RE.split("\n".join(lines[cursor:]))
+    yield from _prose_blocks("\n".join(lines[cursor:]))
 
 
 def markdown_tables(
@@ -434,11 +450,6 @@ def markdown_tables(
 ) -> tuple[MarkdownTable, ...]:
     """Read pipe tables and retain requested headers even without a delimiter."""
     clean = _without_block_examples(text)
-    lines = clean.split("\n")
-    visible = _without_inline_examples(clean).split("\n")
     return tuple(
-        table
-        for _, _, table in _table_spans(
-            lines, visible, expected_columns=expected_columns
-        )
+        table for _, _, table in _table_spans(clean, expected_columns=expected_columns)
     )

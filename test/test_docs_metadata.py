@@ -193,7 +193,7 @@ def test_paths_outside_the_configured_section_do_not_count(
     assert "path group 'tests' must declare" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("comment", ["", "<!-- implementation --> "])
+@pytest.mark.parametrize("comment", ["", "<!-- `pkg/absent.py` --> "])
 def test_groups_can_select_metadata_fields_or_sections(
     metadata_consumer: Path, comment: str
 ) -> None:
