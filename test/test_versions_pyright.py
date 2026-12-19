@@ -25,6 +25,11 @@ def _package(launcher: Path) -> Path:
     return next(launcher.glob("lib/python*/site-packages/pyright"))
 
 
+def _wrapper(script: Path, *command: Path | str) -> None:
+    script.write_text(f'#!/bin/sh\nexec {shlex.join(map(str, command))} "$@"\n')
+    script.chmod(0o755)
+
+
 @pytest.fixture
 def launcher(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # Use the installed console script and Python package in a disposable venv.
@@ -41,15 +46,9 @@ def launcher(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
     (site / "pyright/dist").symlink_to(installed / "pyright/dist")
     binaries = root / "bin"
-    for name in ("node", "git", "ruff"):
+    for name in ("git", "ruff"):
         (binaries / name).symlink_to(_installed(name))
-    script = binaries / "pyright"
-    script.write_text(
-        "#!/bin/sh\nexec "
-        + shlex.join([str(binaries / "python"), str(_installed("pyright"))])
-        + ' "$@"\n'
-    )
-    script.chmod(0o755)
+    _wrapper(binaries / "pyright", binaries / "python", _installed("pyright"))
     (root / "cache").mkdir()
     (root / "offline.cjs").write_text(
         "const block = () => {\n"
@@ -58,7 +57,10 @@ def launcher(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "};\n"
         "require('node:net').Socket.prototype.connect = block;\n"
         "require('node:dns').lookup = block;\n"
+        "require('node:fs').writeFileSync(__dirname + '/guarded', 'ready');\n"
     )
+    # Load the network guard independently of the caller's NODE_OPTIONS.
+    _wrapper(binaries / "node", _installed("node"), "--require", root / "offline.cjs")
     # Block npm, python -m nodeenv and Python network access even if an
     # upstream lookup swallows the error. Record the actual Node invocation.
     (site / "sitecustomize.py").write_text(
@@ -104,7 +106,6 @@ def _check(
             "PYRIGHT_PYTHON_IGNORE_WARNINGS": "0",
             "PYRIGHT_PYTHON_DEBUG": "1",
             "NODE_COMPILE_CACHE": str(cache / "node"),
-            "NODE_OPTIONS": f'--require="{launcher}/offline.cjs"',
         },
         cwd=cwd,
         capture_output=True,
@@ -114,9 +115,37 @@ def _check(
     )
     blocked = launcher / "blocked"
     assert not blocked.exists(), blocked.read_text()
+    if (launcher / "bundle").exists():
+        assert (launcher / "guarded").exists()
     assert (_tree(consumer), _tree(cache)) == before
     assert "Traceback" not in result.stderr
     return result
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("NODE_V8_COVERAGE", "coverage"),
+        ("NODE_OPTIONS", "--require=./preload.cjs"),
+    ],
+)
+def test_node_probe_ignores_coverage_and_preloads(
+    consumer: Path,
+    launcher: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: str,
+) -> None:
+    for directory in (launcher, consumer):
+        (directory / "preload.cjs").write_text(
+            "require('node:fs').writeFileSync(__dirname + '/executed', 'ran');\n"
+        )
+    monkeypatch.setenv(setting, value)
+    result = _check(consumer, launcher, cwd=launcher, path="bin", explicit=True)
+    assert result.returncode == 0, result.stderr
+    assert (launcher / "bundle").exists()
+    assert not (launcher / "executed").exists()
+    assert not (launcher / "coverage").exists()
 
 
 @pytest.mark.parametrize(
@@ -211,6 +240,31 @@ def test_missing_prerequisite_prevents_python_launcher_startup(
     result = _check(consumer, launcher, cwd=consumer, path=str(launcher / "bin"))
     assert result.returncode == 1
     assert diagnostic in result.stderr
+    assert not (launcher / "started").exists()
+
+
+def test_leftover_python_bundle_cannot_satisfy_preflight(
+    consumer: Path, launcher: Path
+) -> None:
+    bundle = _package(launcher) / "dist"
+    leftover = launcher / "lib/python3.13/site-packages/pyright/dist"
+    leftover.parent.mkdir(parents=True)
+    bundle.rename(leftover)
+    result = _check(consumer, launcher, cwd=consumer, path=str(launcher / "bin"))
+    assert result.returncode == 1
+    assert "missing bundled Pyright" in result.stderr
+    assert str(bundle / "index.js") in result.stderr
+    assert not (launcher / "started").exists()
+
+
+def test_unknown_launcher_python_version_fails_before_startup(
+    consumer: Path, launcher: Path
+) -> None:
+    config = launcher / "pyvenv.cfg"
+    config.write_text("version_info = unknown\n")
+    result = _check(consumer, launcher, cwd=consumer, path=str(launcher / "bin"))
+    assert result.returncode == 1
+    assert f"cannot determine Python version from {config}" in result.stderr
     assert not (launcher / "started").exists()
 
 

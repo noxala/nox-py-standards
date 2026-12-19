@@ -74,13 +74,17 @@ Suppose the project pins Pyright 1.1.411 but PATH selects 1.1.410. Even if
 1.1.411 is cached, the check reports the installed launcher's version and
 fails. The probe ignores forced version and Pylance overrides, suppresses
 update checks and uses only the wheel's bundled JavaScript. It checks for
-Node and the bundle before starting the virtual environment's launcher.
+Node and the bundle for the Python version recorded in the selected launcher's
+`pyvenv.cfg`. A leftover bundle from an older Python installation cannot
+satisfy this check.
 No npm installation, nodeenv setup or cache download is needed or attempted.
 Fix PATH or reinstall the locked development tools before retrying.
 
 This guarantee assumes the standard wheel launcher and a working Node
 executable. Custom wrappers that install tools or change PATH are outside
-the contract. Probe settings apply only to the child processes. Run native
+the contract. The probe clears `PYTHONPATH`, `NODE_OPTIONS` and `NODE_V8_COVERAGE`
+in its child processes. For example, running with `--root` cannot redirect a
+relative Node preload or coverage directory into the checkout. Run native
 Pyright separately to check types and verify which files it analyzes.
 
 ### What happens during sync

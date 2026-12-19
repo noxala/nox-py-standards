@@ -23,8 +23,11 @@ def tool_environment() -> dict[str, str]:
     environment = os.environ.copy()
     environment.pop("PYRIGHT_PYTHON_FORCE_VERSION", None)
     environment.pop("PYRIGHT_PYTHON_PYLANCE_VERSION", None)
-    # A consumer's PYTHONPATH=src must not redirect the launcher to src/pyright.py.
+    # Relative imports, Node preloads and coverage output would be resolved
+    # inside the consumer checkout when the probe runs from the Git root.
     environment.pop("PYTHONPATH", None)
+    environment.pop("NODE_OPTIONS", None)
+    environment.pop("NODE_V8_COVERAGE", None)
     environment.update(
         {
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -60,15 +63,27 @@ def _require_pyright_runtime(executable: Path, path: str) -> None:
         raise StandardsError(
             f"{executable}: Node.js must be installed on PATH before checking Pyright"
         )
-    # Inspect the selected virtual environment, which can differ from our own.
+    # The selected launcher may use a different Python from this process.
+    # venv records "version" and uv records "version_info". An older lib
+    # directory can survive an upgrade in place.
     prefix = executable.resolve().parent.parent
-    if (prefix / "pyvenv.cfg").is_file() and not any(
-        entry.is_file()
-        for entry in prefix.glob("lib/python*/site-packages/pyright/dist/index.js")
-    ):
+    config = prefix / "pyvenv.cfg"
+    if not config.is_file():
+        return
+    version = re.search(
+        r"^version(?:_info)?[ \t]*=[ \t]*([0-9]+\.[0-9]+)\b",
+        config.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if version is None:
         raise StandardsError(
-            f"{executable}: missing bundled Pyright (pyright/dist/index.js). "
-            f"{_RECOVERY}"
+            f"{executable}: cannot determine Python version from {config}. {_RECOVERY}"
+        )
+    library = prefix / "lib" / f"python{version.group(1)}"
+    bundle = library / "site-packages/pyright/dist/index.js"
+    if not bundle.is_file():
+        raise StandardsError(
+            f"{executable}: missing bundled Pyright at {bundle}. {_RECOVERY}"
         )
 
 

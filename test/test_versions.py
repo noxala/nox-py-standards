@@ -143,6 +143,8 @@ def test_probe_overrides_are_confined_to_child(
 ) -> None:
     monkeypatch.setenv("PYRIGHT_PYTHON_FORCE_VERSION", "latest")
     monkeypatch.setenv("PYRIGHT_PYTHON_PYLANCE_VERSION", "latest")
+    monkeypatch.setenv("NODE_OPTIONS", "--require=./preload.cjs")
+    monkeypatch.setenv("NODE_V8_COVERAGE", "coverage")
     monkeypatch.setenv("PATH", "bin" + os.pathsep + os.environ["PATH"])
     before = os.environ.copy()
     assert main(["check"]) == 0
