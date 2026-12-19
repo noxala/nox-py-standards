@@ -38,7 +38,8 @@ def launcher(tmp_path_factory: pytest.TempPathFactory) -> Path:
     venv.EnvBuilder(symlinks=True).create(root)
     site = next(root.glob("lib/python*/site-packages"))
     installed = Path(sysconfig.get_path("purelib"))
-    (site / "dependencies.pth").write_text(f"{installed}\n")
+    # A system sitecustomize.py can take precedence over the venv's copy.
+    (site / "dependencies.pth").write_text(f"{installed}\nimport _nox_probe_guard\n")
     shutil.copytree(
         installed / "pyright",
         site / "pyright",
@@ -63,7 +64,7 @@ def launcher(tmp_path_factory: pytest.TempPathFactory) -> Path:
     _wrapper(binaries / "node", _installed("node"), "--require", root / "offline.cjs")
     # Block npm, python -m nodeenv and Python network access even if an
     # upstream lookup swallows the error. Record the actual Node invocation.
-    (site / "sitecustomize.py").write_text(
+    (site / "_nox_probe_guard.py").write_text(
         "import sys\nfrom pathlib import Path\n"
         "root = Path(sys.prefix)\n"
         "(root / 'started').write_text(repr(sys.argv[1:]))\n"
@@ -273,7 +274,7 @@ def test_bundle_lost_after_preflight_cannot_start_installation(
 ) -> None:
     package = _package(launcher)
     # Simulate the bundle disappearing between preflight and Python startup.
-    with (package.parent / "sitecustomize.py").open("a") as hook:
+    with (package.parent / "_nox_probe_guard.py").open("a") as hook:
         hook.write(f"Path({str(package / 'dist')!r}).unlink()\n")
     result = _check(consumer, launcher, cwd=consumer, path=str(launcher / "bin"))
     assert result.returncode == 1
