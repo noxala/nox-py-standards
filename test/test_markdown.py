@@ -204,6 +204,10 @@ def test_backticks_cannot_hide_navigation_in_another_paragraph() -> None:
         "> ---\n[Guide\n> continued](guide.md)",
         "> - [Guide\n> - continued](guide.md)",
         "> - [Guide\n- continued](guide.md)",
+        "- > [Guide\n> continued](guide.md)",
+        "10. > 11. > [Guide\n    > 12. > continued](guide.md)",
+        "> | Task | Read |\n> | --- | --- |\n> | A | Pending |\n"
+        "[Guide\n> continued](guide.md)",
         "10. > - [Guide\n    > - continued](guide.md)",
     ],
 )
@@ -226,6 +230,9 @@ def test_links_cannot_cross_list_items_or_blockquote_boundaries(text: str) -> No
         "- > [Guide\n  > continued](guide.md)",
         "> [Guide](\n> guide.md\n> )",
         "10. > [Guide](\n    > guide.md\n    > )",
+        "10. > 11. > [Guide](\n    >     > guide.md\n    >     > )",
+        "- > > [Guide\n  > > continued](guide.md)",
+        "- > [Guide\ncontinued](guide.md)",
         "> [Guide][first\n> steps]\n\n[first steps]: guide.md",
     ],
 )
@@ -248,6 +255,25 @@ def test_quoted_examples_hide_links_without_hiding_the_next_paragraph(
     example: str,
 ) -> None:
     links, errors = markdown_links(example + "[Guide](guide.md)")
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "> - ```md\n>   [Hidden](absent.md)\n>   ```\n> - [Guide](guide.md)",
+        "- > ```md\n  > [Hidden](absent.md)\n  > ```\n- [Guide](guide.md)",
+        "> - ```md\n>   > ```\n>   [Hidden](absent.md)\n>   ```\n> - [Guide](guide.md)",
+        "> - ```md\n>   [Hidden](absent.md)\n> - [Guide](guide.md)",
+        "- ```md\n  [Hidden](absent.md)\n[Guide](guide.md)",
+        "> - <!--\n>   - [Hidden](absent.md)\n>   -->\n> - [Guide](guide.md)",
+        "> - <!--\n>   [Hidden](absent.md)\n> - [Guide](guide.md)",
+        "- > <!--\n  > [Hidden](absent.md)\n> [Guide](guide.md)",
+    ],
+)
+def test_nested_examples_follow_the_enclosing_list_item_and_quote(text: str) -> None:
+    links, errors = markdown_links(text)
     assert not errors
     assert [link.path_text for link in links] == ["guide.md"]
 
@@ -332,10 +358,16 @@ def test_pipe_table_empty_cells_and_malformed_rows_are_retained() -> None:
     assert tables[0].rows == (("Guide", ""), ("extra", "cells", "here"))
 
 
-def test_table_link_extraction_uses_the_rendered_columns() -> None:
+@pytest.mark.parametrize(
+    ("first", "continuation"),
+    [("", ""), ("> ", "> "), ("- ", "  "), ("> - ", ">   "), ("- > ", "  > ")],
+)
+def test_table_link_extraction_uses_the_rendered_columns(
+    first: str, continuation: str
+) -> None:
     text = (
-        "| Task | Read |\n| --- | --- |\n"
-        "| A | [Guide](guide.md) | [Hidden][undefined] |\n"
+        f"{first}| Task | Read |\n{continuation}| --- | --- |\n"
+        f"{continuation}| A | [Guide](guide.md) | [Hidden][undefined] |\n"
     )
     links, errors = markdown_links(text)
     assert not errors
@@ -343,3 +375,11 @@ def test_table_link_extraction_uses_the_rendered_columns() -> None:
     assert markdown_tables(text)[0].rows == (
         ("A", "[Guide](guide.md)", "[Hidden][undefined]"),
     )
+
+
+def test_short_delimiter_limits_navigation_to_rendered_cells() -> None:
+    text = "> | Task | Read |\n> | - | -- |\n> | A | Pending | [Hidden][undefined] |"
+    assert markdown_links(text) == ((), ())
+    assert markdown_tables(text) == ()
+    table = markdown_tables(text, expected_columns=("Task", "Read"))[0]
+    assert table.rows is None

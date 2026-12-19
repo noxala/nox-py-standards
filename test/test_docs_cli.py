@@ -259,6 +259,12 @@ def test_version_does_not_need_consumer_policy(tmp_path: Path, command: str) -> 
         ("- [Guide\n  continued](AGENTS.md)", True),
         ("> [Guide\n> continued](AGENTS.md)", True),
         ("| Task | Read |\n| --- | --- |\n| A | Pending | [Guide](AGENTS.md) |", False),
+        (
+            "> | Task | Read |\n> | --- | --- |\n"
+            "> | A | Pending | [Guide](AGENTS.md) |",
+            False,
+        ),
+        ("> - <!--\n>   - [Guide](AGENTS.md)\n>   -->", False),
     ],
 )
 def test_complete_compact_documentation_example(
@@ -278,3 +284,31 @@ def test_complete_compact_documentation_example(
             in capsys.readouterr().err
         )
     assert _snapshot(docs_consumer) == before
+
+
+@pytest.mark.parametrize(
+    ("example_target", "visible_target", "expected_status"),
+    [("AGENTS.md", "missing.md", 1), ("missing.md", "AGENTS.md", 0)],
+)
+def test_compact_navigation_keeps_nested_fences_separate_from_sibling_links(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    example_target: str,
+    visible_target: str,
+    expected_status: int,
+) -> None:
+    policy = Path(__file__).resolve().parents[1] / "docs/examples/compact.toml"
+    _write(docs_consumer, "pyproject.toml", policy.read_text())
+    _write(
+        docs_consumer,
+        "README.md",
+        f"# Package\n\n> - ```md\n>   [Example]({example_target})\n"
+        f">   ```\n> - [Read next]({visible_target})\n",
+    )
+    assert main([]) == expected_status
+    error = capsys.readouterr().err
+    if expected_status:
+        assert "README.md requires a navigation link to AGENTS.md" in error
+        assert "README.md has broken link: missing.md" in error
+    else:
+        assert not error

@@ -1,7 +1,7 @@
 # src/nox_python_standards/markdown.py
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 import re
@@ -27,7 +27,9 @@ _BLOCK_BOUNDARY_RE = re.compile(
 _LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
 _LIST_PREFIX_RE = re.compile(rf"([ \t]*)({_LIST_MARKER})([ \t]+|$)")
 _QUOTE_PREFIX_RE = re.compile(r"([ \t]*)>[ \t]?")
-_TABLE_BLOCK_RE = re.compile(rf" {{0,3}}(?:>|{_LIST_MARKER}(?:[ \t]|$))")
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_COMMENT_START_RE = re.compile(r" {0,3}<!--")
+_COMMENT_END_RE = re.compile("-->")
 _INLINE_EXAMPLE_RE = re.compile(r"`+|<!--")
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t\r]*\n")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
@@ -59,57 +61,14 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\r\n]", " ", text)
 
 
-def _quote_content(
-    line: str, *, item_indent: int = 0, limit: int | None = None
-) -> tuple[int, str]:
-    depth = 0
-    offset = 0
-    while (limit is None or depth < limit) and (
-        marker := _QUOTE_PREFIX_RE.match(line, offset)
-    ) is not None:
-        indent = len(marker.group(1).expandtabs(4))
-        if indent > item_indent + 3:
-            break
-        if indent > 3:
-            item_indent = 0
-        depth += 1
-        offset = marker.end()
-    return depth, line[offset:]
+def _visible_source(lines: Iterable[_BlockLine]) -> str:
+    return "".join(
+        line.source if line.body is not None else _blank(line.source) for line in lines
+    )
 
 
 def _without_block_examples(text: str) -> str:
-    rendered: list[str] = []
-    fence: str | None = None
-    comment = False
-    example_depth: int | None = None
-    for line in text.splitlines(keepends=True):
-        depth, body = _quote_content(line, limit=example_depth)
-        if example_depth is not None and depth < example_depth:
-            fence = None
-            comment = False
-            example_depth = None
-        stripped = body.lstrip(" \t").rstrip("\r\n")
-        if fence is None and (comment or re.match(r" {0,3}<!--", body)):
-            rendered.append(_blank(line))
-            comment = "-->" not in body
-            example_depth = depth if comment else None
-            continue
-        if fence is None:
-            opening = re.fullmatch(r"(`{3,}|~{3,})(.*)", stripped)
-            if opening is not None and not (
-                opening.group(1).startswith("`") and "`" in opening.group(2)
-            ):
-                fence = opening.group(1)
-                example_depth = depth
-                rendered.append(_blank(line))
-            else:
-                rendered.append(line)
-            continue
-        rendered.append(_blank(line))
-        if re.fullmatch(re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*", stripped):
-            fence = None
-            example_depth = None
-    return "".join(rendered)
+    return _visible_source(_block_lines(text))
 
 
 def _is_escaped(text: str, index: int) -> bool:
@@ -224,30 +183,31 @@ def _parse_link_destination(target: str) -> _Destination:
     )
 
 
-def _read_references(text: str) -> tuple[str, dict[str, _Destination]]:
+def _read_references(
+    lines: list[_BlockLine],
+) -> tuple[list[_BlockLine], dict[str, _Destination]]:
     references: dict[str, _Destination] = {}
     malformed: dict[str, _Destination] = {}
-    rendered: list[str] = []
+    rendered: list[_BlockLine] = []
     at_block_start = True
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip("\r\n")
-        match = _REFERENCE_DEFINITION_RE.fullmatch(body) if at_block_start else None
-        if match is not None:
-            label = _normalize_reference_label(match.group(1))
-            if label:
-                try:
-                    target = _link_target(match.group(2))
-                except ValueError as exc:
-                    malformed.setdefault(label, (None, str(exc)))
-                else:
-                    references.setdefault(label, _parse_link_destination(target))
-                    rendered.append(_blank(line))
-                    continue
+    for line in lines:
+        body = line.body or ""
+        if at_block_start and not line.nested:
+            match = _REFERENCE_DEFINITION_RE.fullmatch(body)
+            if match is not None:
+                label = _normalize_reference_label(match.group(1))
+                if label:
+                    try:
+                        target = _link_target(match.group(2))
+                    except ValueError as exc:
+                        malformed.setdefault(label, (None, str(exc)))
+                    else:
+                        references.setdefault(label, _parse_link_destination(target))
+                        rendered.append(replace(line, body=None))
+                        continue
         rendered.append(line)
-        at_block_start = (
-            not body.strip() or _BLOCK_BOUNDARY_RE.fullmatch(body) is not None
-        )
-    return "".join(rendered), malformed | references
+        at_block_start = _prose_boundary(body) or line.nested
+    return rendered, malformed | references
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -259,7 +219,7 @@ class MarkdownLinks:
     @classmethod
     def create(cls, text: str) -> MarkdownLinks:
         """Read link occurrences and the definitions used by this document's cells."""
-        content, references = _read_references(_without_block_examples(text))
+        content, references = _read_references(list(_block_lines(text)))
         links: list[LocalLink] = []
         errors: list[str] = []
         for scope in _link_scopes(content):
@@ -381,16 +341,39 @@ def repo_paths_from_code_tokens(text: str) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def markdown_section(text: str, heading: str) -> str | None:
-    clean_text = _without_block_examples(text)
-    match = re.search(
-        rf"^##[ \t]+{re.escape(heading)}[ \t]*$", clean_text, re.MULTILINE
-    )
-    if match is None:
-        return None
-    remainder = clean_text[match.end() :]
-    next_heading = re.search(r"^#{1,2}[ \t]+", remainder, re.MULTILINE)
-    return remainder if next_heading is None else remainder[: next_heading.start()]
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarkdownSection:
+    _lines: list[_BlockLine]
+
+    @property
+    def text(self) -> str:
+        return _visible_source(self._lines)
+
+    def tables(
+        self, *, expected_columns: tuple[str, ...] | None = None
+    ) -> tuple[MarkdownTable, ...]:
+        return tuple(
+            table
+            for _, _, table in _table_spans(
+                self._lines, expected_columns=expected_columns
+            )
+        )
+
+
+def markdown_section(text: str, heading: str) -> MarkdownSection | None:
+    lines = list(_block_lines(text))
+    start_heading = re.compile(rf"##[ \t]+{re.escape(heading)}[ \t]*")
+    start = None
+    for index, line in enumerate(lines):
+        if line.body is None or line.nested:
+            continue
+        raw = line.source.rstrip("\r\n")
+        if start is None:
+            if start_heading.fullmatch(raw):
+                start = index + 1
+        elif re.match(r"^#{1,2}[ \t]+", raw):
+            return MarkdownSection(_lines=lines[start:index])
+    return MarkdownSection(_lines=lines[start:]) if start is not None else None
 
 
 def _pipe_cells(line: str) -> tuple[str, ...] | None:
@@ -408,102 +391,215 @@ def _prose_boundary(line: str) -> bool:
     )
 
 
-def _table_boundary(line: str) -> bool:
-    return _prose_boundary(line) or _TABLE_BLOCK_RE.match(line) is not None
+type _Container = int | None
 
 
-def _list_content(
-    line: str, *, item_indent: int, continuing: bool
-) -> tuple[int, str] | None:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _BlockLine:
+    source: str
+    body: str | None
+    scope: int
+    nested: bool
+    continues: bool = False
+    lazy: bool = False
+
+
+def _quote_body(line: str) -> str | None:
+    marker = _QUOTE_PREFIX_RE.match(line)
+    if marker is None or len(marker.group(1).expandtabs(4)) > 3:
+        return None
+    return line[marker.end() :]
+
+
+def _remove_indent(line: str, columns: int) -> str | None:
+    width = 0
+    for index, character in enumerate(line):
+        if character == " ":
+            width += 1
+        elif character == "\t":
+            width += 4 - width % 4
+        else:
+            return None
+        if width >= columns:
+            return " " * (width - columns) + line[index + 1 :]
+    return ""
+
+
+def _continue_containers(text: str, containers: list[_Container]) -> tuple[int, str]:
+    for index, indent in enumerate(containers):
+        body = _quote_body(text) if indent is None else _remove_indent(text, indent)
+        if body is None:
+            return index, text
+        text = body
+    return len(containers), text
+
+
+def _start_container(line: str, *, interrupting: bool) -> tuple[_Container, str] | None:
+    quote = _quote_body(line)
+    if quote is not None:
+        return None, quote
     match = _LIST_PREFIX_RE.match(line)
-    if match is None:
+    if match is None or _prose_boundary(line):
         return None
     indent = len(match.group(1).expandtabs(4))
-    if indent > item_indent + 3:
+    if indent > 3:
         return None
     marker = match.group(2)
-    content = line[match.end() :]
-    # A sibling can use any ordinal. Interrupting a paragraph to open a list
-    # needs content and, for an ordered list, starts with 1.
-    if continuing and indent >= item_indent:
-        if not content or (marker[-1] in ".)" and int(marker[:-1]) != 1):
-            return None
+    body = line[match.end() :]
+    if interrupting and (not body or (marker[-1] in ".)" and int(marker[:-1]) != 1)):
+        return None
     marker_end = indent + len(marker)
     content_indent = len(line[: match.end()].expandtabs(4))
     if content_indent > marker_end + 4:
         return marker_end + 1, line[match.start(3) + 1 :]
-    return max(content_indent, marker_end + 1), content
+    return max(content_indent, marker_end + 1), body
 
 
-def _prose_blocks(text: str) -> Iterator[str]:
-    """Yield inline text within each paragraph, keeping the original line breaks."""
-    paragraph: list[str] = []
-    quote_depth = 0
-    item_indent = 0
-    for line in text.splitlines(keepends=True):
-        raw = line.rstrip("\r\n")
-        depth, body = _quote_content(raw, item_indent=item_indent)
-        enters_quote = depth > quote_depth
-        if enters_quote or (not paragraph and depth < quote_depth):
-            item_indent = 0
-        standalone = _prose_boundary(body)
-        item = None
-        if not standalone:
-            item = _list_content(
-                body,
-                item_indent=item_indent,
-                continuing=bool(paragraph) and not enters_quote,
+def _example_closer(body: str) -> re.Pattern[str] | None:
+    if _COMMENT_START_RE.match(body):
+        return _COMMENT_END_RE
+    opening = _FENCE_RE.fullmatch(body)
+    if opening is None:
+        return None
+    fence, info = opening.groups()
+    if fence.startswith("`") and "`" in info:
+        return None
+    return re.compile(r"^ {0,3}" + re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*$")
+
+
+def _table_delimiter(columns: tuple[str, ...], body: str, *, minimum: int) -> bool:
+    separator = _pipe_cells(body)
+    return (
+        separator is not None
+        and len(columns) == len(separator)
+        and all(re.fullmatch(rf":?-{{{minimum},}}:?", cell) for cell in separator)
+    )
+
+
+def _block_lines(text: str) -> Iterator[_BlockLine]:
+    """Track each quote and list item before interpreting the content of a line."""
+    # None represents a block quote. List items require their content indentation
+    # on later lines, in order from the outermost container to the innermost.
+    containers: list[_Container] = []
+    scope = 0
+    paragraph = False
+    table = False
+    example: re.Pattern[str] | None = None
+    previous: _BlockLine | None = None
+    for source in text.splitlines(keepends=True):
+        raw = source.rstrip("\r\n")
+        matched, body = _continue_containers(raw, containers)
+        leaving = matched < len(containers)
+        if example is not None and not leaving:
+            if example.search(body):
+                example = None
+            yield _BlockLine(
+                source=source, body=None, scope=scope, nested=bool(containers)
             )
-        starts_container = enters_quote or item is not None
-        if starts_container or standalone:
-            item_indent = 0
-        while item is not None:
-            width, body = item
-            item_indent += width
-            inner_depth, body = _quote_content(body)
-            depth += inner_depth
-            standalone = _prose_boundary(body)
-            item = (
-                None
-                if standalone
-                else _list_content(body, item_indent=0, continuing=False)
-            )
+            continue
+        example = None
+        current = _start_container(
+            body,
+            interrupting=paragraph and (not leaving or containers[matched] is None),
+        )
+        closer = _example_closer(body)
+        lazy = (
+            leaving
+            and paragraph
+            and current is None
+            and closer is None
+            and not _prose_boundary(body)
+        )
+        if not lazy and (leaving or current is not None):
+            del containers[matched:]
+            while current is not None:
+                container, body = current
+                containers.append(container)
+                current = _start_container(body, interrupting=False)
+            scope += 1
+            paragraph = table = False
+            closer = _example_closer(body)
 
-        if paragraph and (starts_container or standalone):
-            yield "".join(paragraph)
-            paragraph.clear()
-        if not paragraph:
-            quote_depth = depth
-        content = body + line[len(raw) :]
-        if standalone:
-            yield content
+        hidden = closer is not None or (
+            not paragraph and body.strip() != "" and _remove_indent(body, 4) is not None
+        )
+        if closer is not None:
+            if closer is not _COMMENT_END_RE or not closer.search(body):
+                example = closer
+        if hidden or _prose_boundary(body):
+            paragraph = table = False
+            line = _BlockLine(
+                source=source,
+                body=None if hidden else body,
+                scope=scope,
+                nested=bool(containers),
+            )
         else:
-            paragraph.append(content)
+            delimiter = False
+            if (
+                paragraph
+                and not lazy
+                and previous is not None
+                and not previous.continues
+                and previous.body is not None
+                and (columns := _pipe_cells(previous.body)) is not None
+            ):
+                delimiter = _table_delimiter(columns, body, minimum=1)
+            line = _BlockLine(
+                source=source,
+                body=body,
+                scope=scope,
+                nested=bool(containers),
+                continues=paragraph and not delimiter,
+                lazy=lazy,
+            )
+            table = table or delimiter
+            paragraph = not table
+        yield line
+        previous = line
+
+
+def _prose_blocks(lines: list[_BlockLine]) -> Iterator[str]:
+    paragraph: list[str] = []
+    for line in lines:
+        if paragraph and not line.continues:
+            yield "\n".join(paragraph)
+            paragraph.clear()
+        paragraph.append(line.body or "")
     if paragraph:
-        yield "".join(paragraph)
+        yield "\n".join(paragraph)
 
 
 def _table_spans(
-    text: str,
+    lines: list[_BlockLine],
     *,
     expected_columns: tuple[str, ...] | None = None,
+    minimum: int = 3,
 ) -> Iterator[tuple[int, int, MarkdownTable]]:
-    lines = text.split("\n")
-    visible = "".join(_without_inline_examples(block) for block in _prose_blocks(text))
+    visible = "\n".join(
+        _without_inline_examples(block) for block in _prose_blocks(lines)
+    )
     visible_lines = visible.split("\n")
     index = 0
     while index < len(lines):
         line = lines[index]
-        columns = _pipe_cells(line)
-        # Visibility excludes example headers. Raw syntax defines the table shape.
-        if columns is None or "|" not in visible_lines[index] or _table_boundary(line):
+        columns = _pipe_cells(line.body or "")
+        # Visibility excludes example headers. Container scope defines which rows
+        # belong to the table even when the quote or list prefixes differ.
+        if (
+            columns is None
+            or line.lazy
+            or "|" not in visible_lines[index]
+            or _prose_boundary(line.body or "")
+        ):
             index += 1
             continue
-        separator = _pipe_cells(lines[index + 1]) if index + 1 < len(lines) else None
+        following = lines[index + 1] if index + 1 < len(lines) else None
         if (
-            separator is None
-            or len(columns) != len(separator)
-            or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator)
+            following is None
+            or following.scope != line.scope
+            or following.lazy
+            or not _table_delimiter(columns, following.body or "", minimum=minimum)
         ):
             if columns == expected_columns:
                 yield index, index + 1, MarkdownTable(columns=columns, rows=None)
@@ -512,31 +608,36 @@ def _table_spans(
         start = index
         index += 2
         rows: list[tuple[str, ...]] = []
-        while index < len(lines) and not _table_boundary(lines[index]):
-            line = lines[index]
-            rows.append(_pipe_cells(line) or (line.strip(),))
+        while index < len(lines):
+            row = lines[index]
+            body = row.body or ""
+            if row.scope != line.scope or row.lazy or _prose_boundary(body):
+                break
+            rows.append(_pipe_cells(body) or (body.strip(),))
             index += 1
         yield start, index, MarkdownTable(columns=columns, rows=tuple(rows))
 
 
-def _link_scopes(text: str) -> Iterator[str]:
-    lines = text.split("\n")
+def _link_scopes(lines: list[_BlockLine]) -> Iterator[str]:
     cursor = 0
-    for start, end, table in _table_spans(text):
-        yield from _prose_blocks("\n".join(lines[cursor:start]))
+    for start, end, table in _table_spans(lines, minimum=1):
+        yield from _prose_blocks(lines[cursor:start])
         yield from table.columns
         assert table.rows is not None
         for row in table.rows:
             yield from row[: len(table.columns)]
         cursor = end
-    yield from _prose_blocks("\n".join(lines[cursor:]))
+    yield from _prose_blocks(lines[cursor:])
 
 
 def markdown_tables(
     text: str, *, expected_columns: tuple[str, ...] | None = None
 ) -> tuple[MarkdownTable, ...]:
     """Read pipe tables and retain requested headers even without a delimiter."""
-    clean = _without_block_examples(text)
     return tuple(
-        table for _, _, table in _table_spans(clean, expected_columns=expected_columns)
+        table
+        for _, _, table in _table_spans(
+            list(_block_lines(text)),
+            expected_columns=expected_columns,
+        )
     )

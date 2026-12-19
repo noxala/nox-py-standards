@@ -797,6 +797,12 @@ def test_router_link_requirement_applies_to_later_rows(
             "A | [Read](docs/DOMAIN.md) | [Extra](docs/DOMAIN.md)\n",
             "row 1 contains missing or extra cells",
         ),
+        (
+            "10. ```md\n    [Hidden](missing.md)\n    ```\n\n"
+            "    Task | Read\n    --- | ---\n"
+            "    A | [Read](docs/DOMAIN.md) | [Extra](docs/DOMAIN.md)\n",
+            "row 1 contains missing or extra cells",
+        ),
     ],
 )
 def test_router_tables_use_the_configured_shape(

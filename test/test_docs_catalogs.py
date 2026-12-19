@@ -216,17 +216,23 @@ def test_link_list_remains_valid_without_table_rules(catalog_consumer: Path) -> 
     assert main([]) == 0
 
 
+@pytest.mark.parametrize(
+    ("first", "continuation"), [("", ""), ("> ", "> "), ("- > ", "  > ")]
+)
 def test_simple_catalog_counts_only_rendered_table_links(
-    catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
+    catalog_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    continuation: str,
 ) -> None:
     config = catalog_consumer / "pyproject.toml"
     config.write_text(
         _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
     )
     (catalog_consumer / "docs/README.md").write_text(
-        "| Task | Read |\n| --- | --- |\n"
-        "| A | [Plan](PLAN.md) | [Guide](GUIDE.md) |\n"
-        "| B | [History](HISTORY.md) |\n"
+        f"{first}| Task | Read |\n{continuation}| --- | --- |\n"
+        f"{continuation}| A | [Plan](PLAN.md) | [Guide](GUIDE.md) |\n"
+        f"{continuation}| B | [History](HISTORY.md) |\n"
     )
     assert main([]) == 1
     error = capsys.readouterr().err
@@ -331,8 +337,23 @@ def test_generated_status_qualifiers_remain_explicit(catalog_consumer: Path) -> 
     assert main([]) == 0
 
 
+@pytest.mark.parametrize(
+    ("index_text", "indexed"),
+    [
+        ("[0001](0001.md)\n", True),
+        ("> - ```md\n>   [0001](0001.md)\n>   ```\n", False),
+        (
+            "> | Name | Read |\n> | --- | --- |\n"
+            "> | ADR | Pending | [0001](0001.md) |\n",
+            False,
+        ),
+    ],
+)
 def test_cataloged_subtree_readme_retains_indirect_history_discovery(
     catalog_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    index_text: str,
+    indexed: bool,
 ) -> None:
     config = catalog_consumer / "pyproject.toml"
     config.write_text(
@@ -342,7 +363,7 @@ def test_cataloged_subtree_readme_retains_indirect_history_discovery(
         )
     )
     (catalog_consumer / "docs/adr").mkdir()
-    (catalog_consumer / "docs/adr/README.md").write_text("# ADRs\n[0001](0001.md)\n")
+    (catalog_consumer / "docs/adr/README.md").write_text(f"# ADRs\n\n{index_text}")
     (catalog_consumer / "docs/adr/0001.md").write_text(
         "# Old decision\n[Old](absent.md)\n"
     )
@@ -355,7 +376,9 @@ def test_cataloged_subtree_readme_retains_indirect_history_discovery(
             "`docs/adr/README.md` | |\n",
         )
     )
-    assert main([]) == 0
+    assert main([]) == (0 if indexed else 1)
+    if not indexed:
+        assert "docs/adr/0001.md is not represented" in capsys.readouterr().err
 
 
 def test_catalog_tables_require_at_least_one_document_row(
