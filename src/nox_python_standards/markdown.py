@@ -400,7 +400,7 @@ class _BlockLine:
     body: str | None
     scope: int
     nested: bool
-    continues: bool = False
+    continues_paragraph: bool = False
     lazy: bool = False
 
 
@@ -540,7 +540,7 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
                 paragraph
                 and not lazy
                 and previous is not None
-                and not previous.continues
+                and not previous.continues_paragraph
                 and previous.body is not None
                 and (columns := _pipe_cells(previous.body)) is not None
             ):
@@ -550,10 +550,11 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
                 body=body,
                 scope=scope,
                 nested=bool(containers),
-                continues=paragraph and not delimiter,
+                continues_paragraph=paragraph and not delimiter,
                 lazy=lazy,
             )
             table = table or delimiter
+            # Table rows must explicitly continue their quote or list item.
             paragraph = not table
         yield line
         previous = line
@@ -562,7 +563,7 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
 def _prose_blocks(lines: list[_BlockLine]) -> Iterator[str]:
     paragraph: list[str] = []
     for line in lines:
-        if paragraph and not line.continues:
+        if paragraph and not line.continues_paragraph:
             yield "\n".join(paragraph)
             paragraph.clear()
         paragraph.append(line.body or "")
@@ -634,10 +635,6 @@ def markdown_tables(
     text: str, *, expected_columns: tuple[str, ...] | None = None
 ) -> tuple[MarkdownTable, ...]:
     """Read pipe tables and retain requested headers even without a delimiter."""
-    return tuple(
-        table
-        for _, _, table in _table_spans(
-            list(_block_lines(text)),
-            expected_columns=expected_columns,
-        )
+    return MarkdownSection(_lines=list(_block_lines(text))).tables(
+        expected_columns=expected_columns
     )

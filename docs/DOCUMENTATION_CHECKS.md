@@ -63,9 +63,9 @@ resolve both the paragraph link and any references in table cells.
 
 Labels may span lines within a paragraph, including inside a list item or
 blockquote, and contain inline code. Reference labels ignore case and normalize
-whitespace. A table link stays within its cell. Navigation uses the columns
-declared by the header. Configured catalog and router rules check each row's full
-width.
+whitespace. A table link stays within its cell, including in tables inside lists
+or blockquotes. Navigation uses the columns declared by the header. Configured
+catalog and router rules check each row's full width.
 For an inline link, whitespace around the destination and before its closing
 parenthesis may include line breaks within the same paragraph. The first valid
 reference definition wins. An unused definition contributes no route and its
@@ -77,7 +77,10 @@ Local image destinations are checked for broken links.
 Backtick code spans (including multiline spans), backtick or tilde fenced blocks,
 HTML comments, and escaped opening brackets cannot supply reading routes.
 Fence closers must use the opening character, at least its run length, and no
-trailing text. Code examples and unused definitions cannot satisfy catalog coverage.
+trailing text. A fence or block comment inside a list item or blockquote ends
+when that item or quote ends. For example, a link in the next quoted list item
+is checked as prose even when the previous item's code fence has no closer.
+Code examples and unused definitions cannot satisfy catalog coverage.
 If an older policy relied on a definition alone, add `[Guide][route]` or an inline
 link in the catalog or its cataloged subtree README.
 
@@ -228,13 +231,14 @@ unsupported values identify the catalog, optional section, table, row, and colum
 where applicable. Table and row numbers start at 1 within the rule's scope. Missing
 tables and empty tables fail explicitly. Unknown or duplicate column references,
 empty table-rule arrays, and malformed accepted-value settings fail configuration
-validation. A header and its delimiter row each need a pipe. Delimiter cells use
-at least three hyphens with optional alignment colons. Outer pipes are optional
-for multi-column lines. A body line without a pipe has one cell. Leave a blank
-line before prose that follows a table to keep it outside the table. Cells are
-single-line. Pipes inside cells, including escaped pipes and pipes in code spans,
-are outside the supported table subset. Fenced, commented, and inline-code table
-examples cannot supply rows.
+validation. A header and its delimiter row each need a pipe. Configured table
+rules require at least three hyphens per delimiter cell, with optional alignment
+colons. Link discovery follows rendered tables with shorter delimiters as well.
+Outer pipes are optional for multi-column lines. A body line without a pipe has
+one cell. Leave a blank line between a table and surrounding prose to make its
+boundary clear. Cells are single-line. Pipes inside cells, including escaped
+pipes and pipes in code spans, are outside the supported table subset. Fenced,
+commented, and inline-code table examples cannot supply rows.
 
 ## Metadata and source paths
 
