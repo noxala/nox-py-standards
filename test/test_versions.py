@@ -247,6 +247,85 @@ def test_native_tools_read_checked_local_configuration(consumer: Path) -> None:
     assert '"rule": "reportAssignmentType"' in typed.stdout
 
 
+def test_synced_consumer_enforces_module_imports_with_root_recipe(
+    tmp_path: Path,
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nox-python-standards]\nsources = ["src", "test"]\n'
+        'dependency-group = "dev"\n'
+        '[tool.ruff]\ntarget-version = "py314"\nextend-exclude = ["vendor"]\n'
+    )
+    (tmp_path / "src/vendor").mkdir(parents=True)
+    (tmp_path / "test").mkdir()
+    vendor = tmp_path / "src/vendor/skip.py"
+    vendor.write_bytes(b"skip=undefined_name\n")
+    source = tmp_path / "src/example.py"
+    source.write_text(
+        "def root(x: int) -> int:\n    import math\n    return math.isqrt(x)\n"
+    )
+    test = tmp_path / "test/test_example.py"
+    test.write_text("VALUE='example'\n")
+    # Adopt from scratch so weakening both the policy and this repo still fails.
+    subprocess.run(["nox-py-standards", "sync"], cwd=tmp_path, check=True)
+    config = ("--config", "pyproject.toml")
+    paths = ("src", "test")
+    settings = native(
+        tmp_path, "ruff", "check", *config, "--show-settings", str(source)
+    )
+    assert settings.returncode == 0, settings.stderr
+    assert "linter.unresolved_target_version = 3.14" in settings.stdout
+    assert "formatter.unresolved_target_version = 3.14" in settings.stdout
+
+    formatted = native(tmp_path, "ruff", "format", *config, *paths)
+    assert formatted.returncode == 0, formatted.stderr
+    assert test.read_text() == 'VALUE = "example"\n'
+    fixed = native(tmp_path, "ruff", "check", *config, "--fix", *paths)
+    assert fixed.returncode == 1, fixed.stdout + fixed.stderr
+    assert "PLC0415" in fixed.stdout
+    assert "src/example.py" in fixed.stdout
+    assert test.read_text().startswith("from __future__ import annotations\n")
+    assert vendor.read_bytes() == b"skip=undefined_name\n"
+
+
+@pytest.mark.parametrize(
+    "target", ["src/app", "src/lib", "src/libs", "linked/app", "src/app/first"]
+)
+def test_root_config_prevents_nested_unsafe_fix(consumer: Path, target: str) -> None:
+    (consumer / "linked").symlink_to("src", target_is_directory=True)
+    path = consumer / target
+    source = path if path.name == "first" else path / "first.py"
+    source.parent.mkdir()
+    (source.parent / "ruff.toml").write_text(
+        '[lint]\nselect = ["RUF015"]\nextend-safe-fixes = ["RUF015"]\n'
+    )
+    original = (
+        b"#!/usr/bin/env python3\nfrom __future__ import annotations\n\n\n"
+        b"def first(xs: list[int]) -> int:\n    return list(xs)[0]\n"
+    )
+    source.write_bytes(original)
+    discovered = native(consumer, "ruff", "check", "--fix", target)
+    assert discovered.returncode == 0, discovered.stderr
+    assert b"return next(iter(xs))" in source.read_bytes()
+
+    source.write_bytes(original)
+    explicit = native(
+        consumer, "ruff", "check", "--config", "pyproject.toml", "--fix", target
+    )
+    assert explicit.returncode == 1, explicit.stdout + explicit.stderr
+    assert "RUF015" in explicit.stdout
+    assert source.read_bytes() == original
+
+
+def test_native_ruff_discovers_notebook_only_directory(consumer: Path) -> None:
+    notebook = consumer / "src/lib/analysis.ipynb"
+    notebook.parent.mkdir()
+    notebook.touch()
+    listing = native(consumer, "ruff", "check", "--show-files", "src")
+    assert listing.returncode == 0, listing.stderr
+    assert str(notebook) in listing.stdout.splitlines()
+
+
 def test_native_fix_approves_pt007_only_and_remains_idempotent(consumer: Path) -> None:
     source = consumer / "src/test_values.py"
     source.write_text(
@@ -261,11 +340,11 @@ def test_native_fix_approves_pt007_only_and_remains_idempotent(consumer: Path) -
     assert source.read_bytes() == repaired
     # RUF015's next(iter(...)) conversion changes empty-input behavior: keep it unsafe.
     source.write_text(
-        "from __future__ import annotations\n\n"
+        "from __future__ import annotations\n\n\n"
         "def first(xs: list[int]) -> int:\n    return list(xs)[0]\n"
     )
     original = source.read_bytes()
-    unsafe = native(consumer, "ruff", "check", "--select", "RUF015", "--fix", "src")
+    unsafe = native(consumer, "ruff", "check", "--fix", "src")
     assert unsafe.returncode == 1
     assert "RUF015" in unsafe.stdout
     assert source.read_bytes() == original

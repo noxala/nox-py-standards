@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import unicodedata
 
 
 class StandardsError(RuntimeError):
@@ -27,8 +28,6 @@ IGNORED_DIRS = frozenset(
         "build",
         "dist",
         "htmlcov",
-        "lib",
-        "libs",
         "node_modules",
         "site-packages",
         "third_party",
@@ -64,15 +63,95 @@ def ignored(path: Path) -> bool:
     )
 
 
+def _inventory_paths(output: bytes) -> set[Path]:
+    paths = (Path(os.fsdecode(name)) for name in output.split(b"\0") if name)
+    return {path for path in paths if not ignored(path)}
+
+
 def files(root: Path) -> list[Path]:
     """Git supplies tracked and relevant untracked files without crawling vendors."""
     output = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    paths = (Path(os.fsdecode(name)) for name in output.split(b"\0") if name)
-    return sorted({path for path in paths if not ignored(path)})
+    return sorted(_inventory_paths(output))
 
 
-def in_scope(path: Path, sources: tuple[Path, ...]) -> bool:
-    return any(path == source or source in path.parents for source in sources)
+def _spelling_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name.casefold())
+
+
+def _check_variant(root: Path, name: str, recorded: str, *, ignore_case: bool) -> None:
+    try:
+        if not (root / name).samefile(root / recorded):
+            return  # Distinct case-sensitive siblings.
+    except FileNotFoundError:
+        # With ignoreCase a case-only rename can leave just the old path
+        # in the index and hide the new one from untracked file discovery.
+        if not ignore_case:
+            return
+    raise StandardsError(
+        f"Consumer source {name!r} differs from Git spelling {recorded!r}. "
+        "Align sources with the Git index, staging any case-only rename."
+    )
+
+
+def _check_source_spellings(
+    root: Path, sources: tuple[Path, ...], inventory: list[Path], *, ignore_case: bool
+) -> None:
+    # Index only prefixes at configured depths. Many files may share one
+    # directory, and many explicit sources may share the same depth.
+    names = [source.as_posix() for source in sources if source.parts]
+    depths = {len(source.parts) for source in sources if source.parts}
+    spellings: dict[str, set[str]] = {_spelling_key(name): set() for name in names}
+    for path in inventory:
+        for depth in depths:
+            if len(path.parts) < depth:
+                continue
+            prefix = "/".join(path.parts[:depth])
+            variants = spellings.get(_spelling_key(prefix))
+            if variants is not None:
+                variants.add(prefix)
+    for name in names:
+        for recorded in sorted(spellings[_spelling_key(name)] - {name}):
+            _check_variant(root, name, recorded, ignore_case=ignore_case)
+
+
+def _worktree_spellings(root: Path, inventory: list[Path]) -> set[Path]:
+    # A rename below a declared directory can also be hidden by ignoreCase.
+    # An exact-case listing can change ignore patterns, so only supplement
+    # names already in the normal inventory.
+    output = git(
+        root,
+        "-c",
+        "core.ignoreCase=false",
+        "ls-files",
+        "-z",
+        "--others",
+        "--exclude-standard",
+    )
+    candidates = _inventory_paths(output).difference(inventory)
+    if not candidates:
+        return set()
+    known = {_spelling_key(path.as_posix()) for path in inventory}
+    return {path for path in candidates if _spelling_key(path.as_posix()) in known}
+
+
+def scoped_files(
+    root: Path, sources: tuple[Path, ...], *, suffixes: tuple[str, ...]
+) -> list[Path]:
+    """Explicit Git files are inputs even when directory discovery skips them."""
+    inventory = files(root)
+    ignore_case = (
+        git(root, "config", "--bool", "--default=false", "core.ignoreCase") == b"true\n"
+    )
+    _check_source_spellings(root, sources, inventory, ignore_case=ignore_case)
+    if ignore_case:
+        inventory.extend(sorted(_worktree_spellings(root, inventory)))
+    declared = set(sources)
+    return [
+        path
+        for path in inventory
+        if path in declared
+        or (path.name.endswith(suffixes) and not declared.isdisjoint(path.parents))
+    ]
 
 
 def regular_file_mode(root: Path, relative: Path) -> int | None:

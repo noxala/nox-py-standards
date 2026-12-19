@@ -15,11 +15,10 @@ from tomlkit.items import AoT, Array, InlineTable, String
 
 from nox_python_standards.repository import (
     StandardsError,
-    files,
-    in_scope,
     regular_file_mode,
     replace_files,
     require_regular,
+    scoped_files,
 )
 
 PROJECT = Path("pyproject.toml")
@@ -110,6 +109,12 @@ def validate_boundary(tool: dict[str, object]) -> None:
                 f"pyproject.toml: tool.{prefix}: unclassified override"
             )
         for key, item in sorted(table(value, f"tool.{prefix}").items()):
+            # TOML already expanded dotted keys. A remaining dot is literal.
+            if "." in key:
+                raise StandardsError(
+                    f"pyproject.toml: tool.{prefix}.{json.dumps(key)}: "
+                    "unclassified literal key. Use separate table and setting names."
+                )
             visit(item, f"{prefix}.{key}")
 
     for name in ("ruff", "pyright"):
@@ -175,6 +180,24 @@ def _set_shared(document: tomlkit.TOMLDocument, key: str, value: object) -> None
         current = table(current[part], f"tool.{key}")
 
 
+def _source_path(root: Path, source: str) -> Path:
+    candidate = Path(source)
+    if not source.strip() or candidate.is_absolute() or ".." in candidate.parts:
+        raise StandardsError(f"Invalid consumer source path: {source!r}")
+    # A linked/app alias would never match the src/app paths in Git's inventory.
+    path = root
+    for part in candidate.parts:
+        path /= part
+        if path.is_symlink():
+            raise StandardsError(
+                f"Invalid consumer source path: {source!r}. "
+                "Use the Git path without symlinks."
+            )
+    if not path.exists():
+        raise StandardsError(f"Invalid consumer source path: {source!r}")
+    return candidate
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Configuration:
     root: Path
@@ -203,18 +226,9 @@ class Configuration:
             raise StandardsError(
                 "tool.nox-python-standards.sources: expected nonempty paths"
             )
-        sources: list[Path] = []
-        for source in cast(list[str], source_values):
-            candidate = Path(source)
-            if (
-                candidate.is_absolute()
-                or ".." in candidate.parts
-                or not (root / candidate).exists()
-                or not (root / candidate).resolve().is_relative_to(root)
-                or (root / candidate).is_symlink()
-            ):
-                raise StandardsError(f"Invalid consumer source path: {source!r}")
-            sources.append(candidate)
+        sources = tuple(
+            _source_path(root, source) for source in cast(list[str], source_values)
+        )
         group = settings.get("dependency-group")
         if not isinstance(group, str) or not group:
             raise StandardsError(
@@ -226,7 +240,7 @@ class Configuration:
             text=text,
             data=data,
             tool=tool,
-            sources=tuple(sources),
+            sources=sources,
             dependency_group=group,
         )
         result.check_discovery()
@@ -236,12 +250,9 @@ class Configuration:
         for name in ("ruff.toml", ".ruff.toml", "pyrightconfig.json"):
             if (self.root / name).exists() or (self.root / name).is_symlink():
                 raise StandardsError(f"Conflicting native configuration: {name}")
-        discovered = files(self.root)
-        python_files = [
-            path
-            for path in discovered
-            if path.suffix in {".py", ".pyi"} and in_scope(path, self.sources)
-        ]
+        python_files = scoped_files(
+            self.root, self.sources, suffixes=(".py", ".pyi", ".ipynb")
+        )
         # Check ancestors too: an ignored config can still shadow a tracked source.
         directories = {parent for path in python_files for parent in path.parents}
         for directory in sorted(directories - {Path(".")}):
