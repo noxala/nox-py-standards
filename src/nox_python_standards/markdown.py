@@ -444,12 +444,14 @@ def _prose_blocks(text: str) -> Iterator[str]:
         raw = line.rstrip("\r\n")
         depth, body = _quote_content(raw, item_indent=item_indent)
         enters_quote = depth > quote_depth
+        if enters_quote or (not paragraph and depth < quote_depth):
+            item_indent = 0
         standalone = _prose_boundary(body)
         item = None
         if not standalone:
             item = _list_content(
                 body,
-                item_indent=0 if enters_quote else item_indent,
+                item_indent=item_indent,
                 continuing=bool(paragraph) and not enters_quote,
             )
         starts_container = enters_quote or item is not None
@@ -467,10 +469,10 @@ def _prose_blocks(text: str) -> Iterator[str]:
                 else _list_content(body, item_indent=0, continuing=False)
             )
 
-        if starts_container or standalone:
-            if paragraph:
-                yield "".join(paragraph)
-                paragraph.clear()
+        if paragraph and (starts_container or standalone):
+            yield "".join(paragraph)
+            paragraph.clear()
+        if not paragraph:
             quote_depth = depth
         content = body + line[len(raw) :]
         if standalone:
