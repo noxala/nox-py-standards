@@ -338,9 +338,17 @@ uv run --locked python tools/verify_distribution.py
 [CI](.github/workflows/ci.yml) runs on Linux/macOS. Distribution verification
 checks the wheel and sdist metadata against `pyproject.toml`, verifies the wheel
 generator matches the setuptools pin and requires a byte-identical wheel when
-rebuilt from the sdist. It checks both commands' exact `--version` output in each
-non-editable installation and exercises sync without tools and check with
-missing/present tools.
+rebuilt from the sdist. Each wheel gets its own temporary Git consumers and
+non-editable installation. The check substitutes a local index for the private
+endpoint in the [adoption example](#install-and-adopt), exercises the Python
+range with and without the dev restriction, then verifies both CLI versions.
+
+Each run tests the compact and advanced docs policies, first and repeat sync,
+missing and matching tools, stale approval, conflicting settings and worktree
+selection. It checks for consumer imports, database connections and network
+access during CLI runs. Finally, it runs the coverage example and native checks.
+An authenticated installation from the private registry is a separate
+[post-publication check](#publish-and-retry).
 
 Require [`ci-gate`](https://github.com/noxala/nox-py-standards/rules/26653436)
 before merging. On pull requests it requires both quality jobs

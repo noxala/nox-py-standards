@@ -4,6 +4,7 @@ from __future__ import annotations
 from email.parser import BytesParser
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,8 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
+
+import tomlkit
 
 _REQUIRED_RESOURCES = {
     "policy.json",
@@ -24,165 +27,134 @@ def run(arguments: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(arguments, cwd=cwd, env=env, check=True)
 
 
-def verify_docs_cli(environment: Path, consumer: Path, env: dict[str, str]) -> None:
-    consumer.mkdir()
-    run(["git", "init", "--quiet"], cwd=consumer, env=env)
-    (consumer / "docs").mkdir()
-    (consumer / "pyproject.toml").write_text(
-        "[tool.nox-python-standards.docs]\n"
-        'include = ["AGENTS.md", "docs/GUIDE.md"]\nrequired = ["AGENTS.md"]\n'
-        "[[tool.nox-python-standards.docs.budgets]]\n"
-        'include = ["AGENTS.md"]\nmax-words = 450\n'
-        "[[tool.nox-python-standards.docs.catalogs]]\n"
-        'path = "docs/README.md"\ninclude = ["docs/**/*.md"]\n'
-        "require-content-check = true\n"
-        "[[tool.nox-python-standards.docs.catalogs.tables]]\n"
-        'columns = ["Document", "Status", "Read when", "Authority"]\n'
-        'document-column = "Document"\npath-columns = ["Authority"]\n'
-        'accepted-values = { Status = ["Current"] }\n'
-        "[[tool.nox-python-standards.docs.navigation]]\n"
-        'path = "AGENTS.md"\ntargets = ["docs/GUIDE.md#details"]\n'
-        "[[tool.nox-python-standards.docs.routers]]\n"
-        'path = "AGENTS.md"\nsection = "Routes"\ncolumns = ["Task", "Read", "Source"]\n'
-        'link-columns = ["Read"]\npath-columns = ["Source"]\n'
-        "[[tool.nox-python-standards.docs.metadata]]\n"
-        'include = ["docs/GUIDE.md"]\naccepted-values = { Status = ["Current"] }\n'
-        "[[tool.nox-python-standards.docs.metadata.path-groups]]\n"
-        'name = "implementation"\nsection = "Details"\ninclude = ["__init__.py"]\n'
-        "[[tool.nox-python-standards.docs.metadata.path-groups]]\n"
-        'name = "tests"\nsection = "Details"\ninclude = ["checks/**/*.py"]\n'
+def expect_failure(
+    arguments: list[str], *diagnostics: str, cwd: Path, env: dict[str, str]
+) -> None:
+    result = subprocess.run(
+        arguments, cwd=cwd, env=env, text=True, capture_output=True, check=False
     )
-    (consumer / "AGENTS.md").write_text(
-        "# Guide\n[Details][guide]\n\n[guide]: docs/GUIDE.md#details\n"
-        "`[Example](absent.md)`\n"
-        "## Routes\n| Task | Read | Source |\n| --- | --- | --- |\n"
-        "| Example | [guide][] | `__init__.py` |\n"
-    )
-    workflow = consumer / "docs/GUIDE.md"
-    workflow.write_text(
-        "# Guide\n- Status: Current\n## Details\n"
-        "- `__init__.py::handler`\n- `checks/test_consumer.py::case`\n"
-    )
-    (consumer / "checks").mkdir()
-    (consumer / "checks/test_consumer.py").write_text(
-        'raise RuntimeError("test imported")\n'
-    )
-    catalog = consumer / "docs/README.md"
-    catalog.write_text(
-        "# Catalog\n| Document | Status | Read when | Authority |\n"
-        "| --- | --- | --- | --- |\n"
-        "| [guide][] | Current | Implementation | `__init__.py` |\n"
-        "\n[guide]: GUIDE.md#details\n"
-    )
-    (consumer / "__init__.py").write_text('raise RuntimeError("consumer imported")\n')
-    cli = str(environment / "bin/nox-docs-check")
-    # Neither standards configuration nor consumer Ruff/Pyright is installed here.
-    before = {
+    if result.returncode != 1 or any(d not in result.stderr for d in diagnostics):
+        raise RuntimeError(f"Expected {diagnostics} from {arguments}, got {result}")
+
+
+def snapshot(consumer: Path) -> dict[Path, bytes]:
+    return {
         path: path.read_bytes()
         for path in consumer.rglob("*")
         if path.is_file() and ".git" not in path.parts
     }
-    run([cli], cwd=consumer / "docs", env=env)
-    run([cli, "--root", str(consumer)], cwd=consumer.parent, env=env)
-    if any(path.read_bytes() != contents for path, contents in before.items()):
+
+
+def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None:
+    # Neither standards configuration nor consumer Ruff/Pyright is installed here.
+    consumer.mkdir()
+    run(["git", "init", "--quiet"], cwd=consumer, env=env)
+    cli = ["nox-docs-check"]
+    config = consumer / "pyproject.toml"
+    readme = consumer / "README.md"
+    agents = consumer / "AGENTS.md"
+    config.write_bytes((examples / "compact.toml").read_bytes())
+    agents.write_text("# Guide\n")
+    readme.write_text("# Project\n[Guide](AGENTS.md)\n")
+    run(cli, cwd=consumer, env=env)
+    readme.write_text("# Project\n![Guide](AGENTS.md)\n")
+    expect_failure(
+        cli, "requires a navigation link to AGENTS.md", cwd=consumer, env=env
+    )
+
+    config.write_bytes((examples / "progressive.toml").read_bytes())
+    readme.write_text("# Project\n[Catalog](docs/README.md)\n")
+    agents.write_text("# Guide\n[Architecture](ARCHITECTURE.md)\n")
+    guide = consumer / "ARCHITECTURE.md"
+    guide.write_text(
+        "# Architecture\n[Details][guide]\n\n[guide]: docs/README.md#details\n"
+        "`[Example](absent.md)`\n"
+        "## Task router\n| Task | Read | Implementation authority |\n"
+        "| --- | --- | --- |\n| Example | [guide][] | `application/example.py` |\n"
+    )
+    for path in ("application/example.py", "test/test_consumer.py"):
+        (consumer / path).parent.mkdir()
+        (consumer / path).write_text('raise RuntimeError("consumer imported")\n')
+    workflow = consumer / "docs/workflows/GUIDE.md"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        "# Guide\n- Status: Current\n- Read when: Implementing\n"
+        "- Authority: `application/example.py`\n## Code and tests\n"
+        "- `application/example.py::handler`\n- `test/test_consumer.py::case`\n"
+    )
+    catalog = consumer / "docs/README.md"
+    catalog.write_text(
+        "# Catalog\n## Details\n| Document | Status | Read when | Authority |\n"
+        "| --- | --- | --- | --- |\n"
+        "| [guide][] | Current | Implementation | `application/example.py` |\n"
+        "\n[guide]: workflows/GUIDE.md#code-and-tests\n"
+    )
+    before = snapshot(consumer)
+    run(cli, cwd=consumer / "docs", env=env)
+    if snapshot(consumer) != before:
         raise RuntimeError("Documentation check modified consumer files")
-    for invalid, diagnostic in (
-        (
-            before[workflow].decode().replace("Status: Current", "Status: TBD"),
-            "docs/GUIDE.md Status has unsupported value 'TBD'",
-        ),
-        (
-            before[workflow]
-            .decode()
-            .replace("checks/test_consumer.py::case", "./__init__.py::other"),
-            "path group 'tests' must declare an existing file matching:",
-        ),
-    ):
-        workflow.write_text(invalid)
-        metadata_failure = subprocess.run(
-            [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
+    # Also require an exact heading, beyond the example's document-level route.
+    with config.open("a") as stream:
+        stream.write(
+            "\n[[tool.nox-python-standards.docs.navigation]]\n"
+            'path = "ARCHITECTURE.md"\ntargets = ["docs/README.md#details"]\n'
         )
-        if (
-            metadata_failure.returncode != 1
-            or diagnostic not in metadata_failure.stderr
-        ):
-            raise RuntimeError(
-                f"Installed workflow rules did not fail: {metadata_failure}"
-            )
-        if workflow.read_text() != invalid:
-            raise RuntimeError("Failed workflow check modified consumer files")
-    workflow.write_bytes(before[workflow])
-    catalog.write_text("# Catalog\n[unused]: GUIDE.md#details\n")
-    discovery_failure = subprocess.run(
-        [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
+    before = snapshot(consumer)
+    run([*cli, "--root", str(consumer)], cwd=consumer.parent, env=env)
+    if snapshot(consumer) != before:
+        raise RuntimeError("Documentation check modified consumer files")
+
+    def reject(path: Path, invalid: str, *diagnostics: str) -> None:
+        path.write_text(invalid)
+        expected = snapshot(consumer)
+        expect_failure(cli, *diagnostics, cwd=consumer, env=env)
+        if snapshot(consumer) != expected:
+            raise RuntimeError(f"Failed documentation check modified {path}")
+        path.write_bytes(before[path])
+
+    reject(
+        workflow,
+        workflow.read_text().replace("Status: Current", "Status: TBD"),
+        "docs/workflows/GUIDE.md Status has unsupported value 'TBD'",
     )
-    if (
-        discovery_failure.returncode != 1
-        or "docs/GUIDE.md is not represented" not in discovery_failure.stderr
-    ):
-        raise RuntimeError(f"Unused definition satisfied catalog: {discovery_failure}")
-    if catalog.read_text() != "# Catalog\n[unused]: GUIDE.md#details\n":
-        raise RuntimeError("Failed documentation check modified catalog")
-    catalog.write_bytes(before[catalog])
-    invalid_table = before[catalog].decode().replace("| Current |", "| TBD |")
-    catalog.write_text(invalid_table)
-    table_failure = subprocess.run(
-        [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
+    reject(
+        workflow,
+        workflow.read_text().replace(
+            "test/test_consumer.py::case", "./application/example.py::other"
+        ),
+        "path group 'tests' must declare an existing file or directory matching:",
     )
-    if (
-        table_failure.returncode != 1
-        or "column 'Status' has unsupported value 'TBD'" not in table_failure.stderr
-    ):
-        raise RuntimeError(
-            f"Installed catalog table rule did not fail: {table_failure}"
-        )
-    if catalog.read_text() != invalid_table:
-        raise RuntimeError("Failed catalog table check modified consumer files")
-    catalog.write_bytes(before[catalog])
-    guide = consumer / "AGENTS.md"
+    reject(
+        catalog,
+        "# Catalog\n## Details\n[unused]: workflows/GUIDE.md#code-and-tests\n",
+        "docs/workflows/GUIDE.md is not represented",
+    )
+    reject(
+        catalog,
+        catalog.read_text().replace("| Current |", "| TBD |"),
+        "column 'Status' has unsupported value 'TBD'",
+    )
     # Removing this one blank line moves the definition into the paragraph.
     # Both reference occurrences then render as text (GFM example 182).
-    invalid_guide = before[guide].decode().replace("\n\n[guide]:", "\n[guide]:")
-    guide.write_text(invalid_guide)
-    navigation_failure = subprocess.run(
-        [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
+    reject(
+        guide,
+        guide.read_text().replace("\n\n[guide]:", "\n[guide]:"),
+        "ARCHITECTURE.md requires a navigation link to docs/README.md#details",
+        "ARCHITECTURE.md Task router row 1 column 'Read' "
+        "must contain a local Markdown document",
     )
-    if (
-        navigation_failure.returncode != 1
-        or "requires a navigation link to docs/GUIDE.md#details"
-        not in navigation_failure.stderr
-        or "AGENTS.md Routes row 1 column 'Read' must contain a local Markdown document"
-        not in navigation_failure.stderr
-    ):
-        raise RuntimeError(
-            f"Installed navigation rules accepted a paragraph definition: "
-            f"{navigation_failure}"
-        )
-    if guide.read_text() != invalid_guide:
-        raise RuntimeError("Failed navigation check modified consumer files")
-    guide.write_bytes(before[guide])
-    config = consumer / "pyproject.toml"
-    config.write_text(before[config].decode().replace(', "docs/GUIDE.md"', ""))
-    coverage_failure = subprocess.run(
-        [cli], cwd=consumer, env=env, text=True, capture_output=True, check=False
+    reject(
+        config,
+        config.read_text().replace(', "docs/**/*.md"', "", 1),
+        "has no content check",
     )
-    if (
-        coverage_failure.returncode != 1
-        or "has no content check" not in coverage_failure.stderr
-    ):
-        raise RuntimeError(f"Installed coverage rule did not fail: {coverage_failure}")
-    config.write_bytes(before[config])
     guide.write_text("# Guide\n[Broken](absent.md)\n")
-    failure = subprocess.run(
-        [str(environment / "bin/python"), "-m", "nox_python_standards.docs_cli"],
+    expect_failure(
+        ["python", "-m", "nox_python_standards.docs_cli"],
+        "broken link: absent.md",
         cwd=consumer,
         env=env,
-        text=True,
-        capture_output=True,
-        check=False,
     )
-    if failure.returncode != 1 or "broken link: absent.md" not in failure.stderr:
-        raise RuntimeError(f"Installed documentation check did not fail: {failure}")
     if guide.read_text() != "# Guide\n[Broken](absent.md)\n":
         raise RuntimeError("Failed documentation check modified guide")
 
@@ -222,13 +194,286 @@ def verify_wheel(root: Path, wheel: Path, version: str, builder: str) -> None:
             raise RuntimeError(f"{wheel.name} license text differs from 0BSD")
 
 
+def offline_environment(environment: Path) -> dict[str, str]:
+    # Keep the developer's tools, caches, credentials and Python paths out of
+    # CLI checks. Installation and dependency resolution use a separate environment.
+    git, node = shutil.which("git"), shutil.which("node")
+    if git is None or node is None:
+        raise RuntimeError("Git and Node.js must be on PATH")
+    binaries = environment / "bin"
+    (binaries / "git").symlink_to(git)
+    site = next(environment.glob("lib/python*/site-packages"))
+    (site / "offline.pth").write_text("import _offline\n")
+    (site / "_offline.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "root = Path(sys.prefix).resolve()\n"
+        "def audit(event, args):\n"
+        "    if event == 'exec':\n"
+        "        if args[0].co_filename.startswith('<'):\n"
+        "            return\n"
+        "        path = Path(args[0].co_filename).resolve()\n"
+        "        if root in path.parents or root.parent not in path.parents:\n"
+        "            return\n"
+        "    elif not event.startswith(('socket.', 'sqlite3.connect')):\n"
+        "        return\n"
+        "    (root / 'blocked').write_text(event)\n"
+        "    raise RuntimeError('Unexpected access: ' + event)\n"
+        "sys.addaudithook(audit)\n"
+        "(root / 'python-guard').touch()\n"
+    )
+    # The version probe deliberately strips NODE_OPTIONS. Load the guard
+    # directly in the Node process so a swallowed request also fails the run.
+    guard = environment / "offline.cjs"
+    guard.write_text(
+        "const fs = require('node:fs');\n"
+        "const mark = file => fs.writeFileSync(__dirname + '/' + file, 'Node');\n"
+        "const block = () => { mark('blocked'); process.exit(91); };\n"
+        "require('node:net').Socket.prototype.connect = block;\n"
+        "require('node:dns').lookup = block;\n"
+        "mark('node-guard');\n"
+    )
+    launcher = binaries / "node"
+    launcher.write_text(
+        f'#!/bin/sh\nexec {shlex.join([node, "--require", str(guard)])} "$@"\n'
+    )
+    launcher.chmod(0o755)
+    return {
+        "HOME": str(environment),
+        "PATH": str(binaries),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYRIGHT_PYTHON_USE_BUNDLED_PYRIGHT": "1",
+        "PYRIGHT_PYTHON_GLOBAL_NODE": "1",
+        "PYRIGHT_PYTHON_IGNORE_WARNINGS": "1",
+        "RUFF_CACHE_DIR": str(environment / "ruff-cache"),
+        "PIP_NO_INDEX": "1",
+        "UV_OFFLINE": "1",
+    }
+
+
+def lock_example(
+    source: Path, consumer: Path, wheel: Path, uv: str, env: dict[str, str]
+) -> None:
+    # Exercise the actual adoption snippet. Substitute only the private index
+    # endpoint so PR checks never require a registry reader or a published build.
+    readme = (source / "README.md").read_text()
+    sample = readme.split("```toml\n", 1)[1].split("```", 1)[0]
+    example = tomllib.loads(sample)
+    settings = example["tool"]["uv"]
+    package = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    pin = f"nox-py-standards=={package['version']}"
+    index = "https://us-central1-python.pkg.dev/prj-noxala-org-bootstrap-e7b2/noxala-org-python/simple/"
+    if (
+        settings["index"]
+        != [
+            {"name": "noxala", "url": index, "explicit": True, "authenticate": "always"}
+        ]
+        or settings["sources"] != {"nox-py-standards": {"index": "noxala"}}
+        or pin not in example["dependency-groups"]["dev"]
+        or example["project"]["requires-python"] != ">=3.14,<3.15"
+        or settings["dependency-groups"]["dev"]["requires-python"]
+        != package["requires-python"]
+    ):
+        raise RuntimeError(
+            "Check the README consumer pin, Python ranges and private index"
+        )
+    simple = consumer.parent / "simple"
+    project_index = simple / "nox-py-standards"
+    project_index.mkdir(parents=True)
+    (project_index / "index.html").write_text(
+        f'<a href="{wheel.as_uri()}">{wheel.name}</a>'
+    )
+    sample = sample.replace(index, simple.as_uri() + "/")
+    project = consumer / "pyproject.toml"
+    broad = tomllib.loads(sample)
+    del broad["tool"]["uv"]["dependency-groups"]
+    project.write_text(tomlkit.dumps(broad))
+    expect_failure([uv, "lock"], pin, "requires Python", cwd=consumer, env=env)
+    project.write_text(sample, newline="\r\n")
+    run([uv, "lock"], cwd=consumer, env=env)
+    packages = tomllib.loads((consumer / "uv.lock").read_text())["package"]
+    locked = next(p for p in packages if p["name"] == "nox-py-standards")
+    if (
+        locked["version"] != package["version"]
+        or (consumer / locked["source"]["registry"]).resolve() != simple.resolve()
+        or (consumer / locked["wheels"][0]["path"]).resolve() != wheel.resolve()
+    ):
+        raise RuntimeError(f"Consumer did not lock {wheel}")
+
+
+def verify_standards(consumer: Path, env: dict[str, str]) -> None:
+    cli = "nox-py-standards"
+    project = consumer / "pyproject.toml"
+    lock = (consumer / "uv.lock").read_bytes()
+    # A trailing space is part of this checkout name. A trimmed Git path
+    # would silently sync a second, perfectly valid repository.
+    sibling = consumer.parent / "consumer"
+    shutil.copytree(consumer, sibling, ignore=shutil.ignore_patterns(".git"))
+    run(["git", "init", "--quiet"], cwd=sibling, env=env)
+    untouched = snapshot(sibling)
+    nested = consumer / "src/ruff.toml"
+    nested.write_text("line-length = 100\n")
+    initial = snapshot(consumer)
+    for command in ("sync", "check"):
+        expect_failure(
+            [cli, "--root", str(consumer / "src"), command],
+            "--root must name the consumer Git root",
+            cwd=consumer,
+            env=env,
+        )
+        expect_failure(
+            [cli, command],
+            "Conflicting nested Ruff configuration: src/ruff.toml",
+            cwd=consumer / "src",
+            env=env,
+        )
+    if snapshot(consumer) != initial:
+        raise RuntimeError("Rejected configuration modified the consumer")
+    nested.unlink()
+
+    run([cli, "sync"], cwd=consumer / "src", env=env)
+    before = snapshot(consumer)
+    original = tomllib.loads(initial[project].decode())
+    synced = tomllib.loads(before[project].decode())
+    for key in ("project", "dependency-groups"):
+        if synced[key] != original[key]:
+            raise RuntimeError(f"First sync changed {key}")
+    for tool, settings in original["tool"].items():
+        if not settings.items() <= synced["tool"][tool].items():
+            raise RuntimeError(f"First sync changed local {tool} settings")
+    if b"\n" in before[project].replace(b"\r\n", b""):
+        raise RuntimeError("Installed sync changed CRLF line endings")
+    if (
+        before[consumer / "uv.lock"] != lock
+        or not before[consumer / ".noxala/PYTHON_CONVENTIONS.md"]
+    ):
+        raise RuntimeError("Installed sync changed the lockfile or omitted conventions")
+    run([cli, "--root", str(consumer), "sync"], cwd=consumer.parent, env=env)
+    if snapshot(consumer) != before:
+        raise RuntimeError("Second installed sync changed the consumer")
+    expect_failure([cli, "check"], "Could not find 'ruff'", cwd=consumer, env=env)
+    if snapshot(consumer) != before:
+        raise RuntimeError("Missing-tool check modified the consumer")
+
+    approval = original["tool"]["nox-python-standards"]["ruff"]["authorized_version"]
+    project.write_bytes(before[project].replace(approval.encode(), b"v0.0.0"))
+    stale = snapshot(consumer)
+    run([cli, "sync"], cwd=consumer, env=env)
+    expect_failure([cli, "check"], "Ruff approval v0.0.0", cwd=consumer, env=env)
+    if snapshot(consumer) != stale or snapshot(sibling) != untouched:
+        raise RuntimeError("Modified stale approval or a neighboring checkout")
+    project.write_bytes(before[project])
+
+
+def verify_installation(
+    source: Path, case: Path, wheel: Path, uv: str, env: dict[str, str]
+) -> None:
+    package = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    version = package["version"]
+    dependencies = package["dependencies"]
+    if len(dependencies) != 1 or not dependencies[0].startswith("tomlkit=="):
+        raise RuntimeError("Expected only a pinned tomlkit runtime dependency")
+    case.mkdir()
+    environment = case / "environment"
+    consumer = case / "consumer "
+    examples = source / "docs/examples"
+    install = {
+        **env,
+        "UV_PROJECT_ENVIRONMENT": str(environment),
+        "UV_PYTHON": sys.executable,
+    }
+    run(["git", "init", "--quiet", str(consumer)], cwd=case, env=env)
+    for name in ("src/example.py", "test/test_example.py"):
+        path = consumer / name
+        path.parent.mkdir()
+        path.write_text(
+            f"# {name}\nfrom __future__ import annotations\n\n"
+            'raise RuntimeError("consumer imported")\n'
+        )
+    lock_example(source, consumer, wheel, uv, install)
+    run([uv, "venv", "--python", sys.executable, str(environment)], cwd=case, env=env)
+    run(
+        [uv, "pip", "install", "--python", str(environment / "bin/python"), str(wheel)],
+        cwd=case,
+        env=env,
+    )
+    offline = offline_environment(environment)
+    for command in ("nox-py-standards", "nox-docs-check"):
+        result = subprocess.run(
+            [command, "--version"],
+            cwd=case,
+            env=offline,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        if result.stdout != f"{version}\n" or result.stderr:
+            raise RuntimeError(f"Incorrect installed version output: {result}")
+    run(
+        [
+            "python",
+            "-c",
+            "from importlib import metadata, util\n"
+            "from pathlib import Path\n"
+            "import nox_python_standards as package\n"
+            f"environment = Path({str(environment.resolve())!r})\n"
+            "assert Path(package.__file__).resolve().is_relative_to(environment)\n"
+            "assert util.find_spec('ruff') is None\n"
+            "assert util.find_spec('pyright') is None\n"
+            "assert util.find_spec('nox_python_standards.headers') is None\n"
+            "assert util.find_spec('nox_python_standards.hooks') is None\n"
+            f"assert metadata.requires('nox-py-standards') == {dependencies!r}",
+        ],
+        cwd=consumer,
+        env=offline,
+    )
+    verify_docs_cli(examples, case / "docs-consumer", offline)
+    verify_standards(consumer, offline)
+
+    before = snapshot(consumer)
+    run([uv, "sync", "--locked"], cwd=consumer, env=install)
+    run(["nox-py-standards", "check"], cwd=consumer, env=offline)
+    run(
+        ["python", "-m", "nox_python_standards", "check"],
+        cwd=consumer / "src",
+        env=offline,
+    )
+    if snapshot(consumer) != before:
+        raise RuntimeError("Installed check modified the consumer")
+    if not all(
+        (environment / name).is_file() for name in ("python-guard", "node-guard")
+    ):
+        raise RuntimeError("Installed checks bypassed the isolation guards")
+    run(["python", str(examples / "check_coverage.py")], cwd=consumer, env=offline)
+    paths = ["--config", "pyproject.toml", "--force-exclude", "src", "test"]
+    run(["ruff", "format", "--check", *paths], cwd=consumer, env=offline)
+    run(["ruff", "check", *paths], cwd=consumer, env=offline)
+    run(["pyright"], cwd=consumer, env=offline)
+    blocked = environment / "blocked"
+    if blocked.exists():
+        raise RuntimeError(
+            f"Unexpected access during installed checks: {blocked.read_text()}"
+        )
+    sys.stdout.write(
+        f"{wheel.parent.name}/{wheel.name} non-editable installation passed.\n"
+    )
+
+
 def verify(root: Path, temporary: Path) -> None:
     uv = shutil.which("uv")
     if uv is None:
         raise RuntimeError("uv must be on PATH")
     env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env.pop("VIRTUAL_ENV", None)
+    for key in (
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "UV_PROJECT",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_WORKING_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+    ):
+        env.pop(key, None)
     # No dependency cache or sibling checkout may supply a missing package resource.
     env["UV_CACHE_DIR"] = str(temporary / "cache")
     # Use the release timestamp for both builds, even if the rebuild starts later.
@@ -259,6 +504,7 @@ def verify(root: Path, temporary: Path) -> None:
             raise RuntimeError("Sdist missing policy resources")
         documentation = {
             "docs/DOCUMENTATION_CHECKS.md",
+            "docs/examples/check_coverage.py",
             "docs/examples/compact.toml",
             "docs/examples/progressive.toml",
         }
@@ -282,132 +528,7 @@ def verify(root: Path, temporary: Path) -> None:
         raise RuntimeError("Rebuilding the wheel from the sdist changed its bytes")
     for index, distribution in enumerate((wheel, rebuilt_wheel)):
         verify_wheel(root, distribution, version, builder)
-        environment = temporary / f"environment-{index}"
-        run(
-            [uv, "venv", "--python", sys.executable, str(environment)],
-            cwd=temporary,
-            env=env,
-        )
-        run(
-            [
-                uv,
-                "pip",
-                "install",
-                "--python",
-                str(environment / "bin/python"),
-                str(distribution),
-            ],
-            cwd=temporary,
-            env=env,
-        )
-        for command in ("nox-py-standards", "nox-docs-check"):
-            result = subprocess.run(
-                [environment / "bin" / command, "--version"],
-                cwd=temporary,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            if result.stdout != f"{version}\n" or result.stderr:
-                raise RuntimeError(f"Incorrect installed version output: {result}")
-        verify_docs_cli(environment, temporary / f"docs-consumer-{index}", env)
-    # Continue standards checks using the wheel rebuilt from the sdist.
-    environment = temporary / "environment-1"
-    python = environment / "bin/python"
-    # A trailing space is part of this checkout name.
-    consumer = temporary / "consumer "
-    consumer.mkdir()
-    run(["git", "init", "--quiet"], cwd=consumer, env=env)
-    (consumer / "src").mkdir()
-    (consumer / "src/example.py").write_text(
-        "# src/example.py\nfrom __future__ import annotations\n\nVALUE = 1\n"
-    )
-    (consumer / "pyproject.toml").write_text(
-        '[dependency-groups]\ndev = ["ruff==0.15.14", "pyright==1.1.411"]\n'
-        '[tool.nox-python-standards]\nsources = ["src"]\ndependency-group = "dev"\n'
-        '[tool.nox-python-standards.ruff]\nauthorized_version = "v0.15.14"\n'
-        '[tool.pyright]\ninclude = ["src"]\n',
-        newline="\r\n",
-    )
-    # Exclude developer environments so they cannot supply consumer-owned tools.
-    system_paths = [
-        entry
-        for entry in env["PATH"].split(os.pathsep)
-        if not any((Path(entry) / name).exists() for name in ("ruff", "pyright"))
-    ]
-    env["PATH"] = os.pathsep.join([str(environment / "bin"), *system_paths])
-    cli = str(environment / "bin/nox-py-standards")
-    run([cli, "sync"], cwd=consumer / "src", env=env)
-    project = consumer / "pyproject.toml"
-    guide = consumer / ".noxala/PYTHON_CONVENTIONS.md"
-    before = project.read_bytes()
-    conventions = guide.read_bytes()
-    if b"\n" in before.replace(b"\r\n", b""):
-        raise RuntimeError("Installed sync changed CRLF line endings")
-    run([cli, "--root", str(consumer), "sync"], cwd=temporary, env=env)
-    if project.read_bytes() != before or guide.read_bytes() != conventions:
-        raise RuntimeError("Second installed sync changed the consumer")
-    run(
-        [
-            str(python),
-            "-c",
-            "from importlib import metadata, util; "
-            "assert util.find_spec('ruff') is None; "
-            "assert util.find_spec('pyright') is None; "
-            "assert util.find_spec('nox_python_standards.headers') is None; "
-            "assert util.find_spec('nox_python_standards.hooks') is None; "
-            "assert metadata.requires('nox-py-standards') == ['tomlkit==0.15.0']",
-        ],
-        cwd=consumer,
-        env=env,
-    )
-    missing = subprocess.run(
-        [cli, "check"],
-        cwd=consumer,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if missing.returncode != 1 or "Could not find 'ruff'" not in missing.stderr:
-        raise RuntimeError(
-            f"Check did not report missing consumer tool: {missing.stderr}"
-        )
-    if project.read_bytes() != before or guide.read_bytes() != conventions:
-        raise RuntimeError("Check modified consumer settings")
-    run(
-        [
-            uv,
-            "pip",
-            "install",
-            "--python",
-            str(python),
-            "ruff==0.15.14",
-            "pyright==1.1.411",
-        ],
-        cwd=consumer,
-        env=env,
-    )
-    run([cli, "check"], cwd=consumer, env=env)
-    run(
-        [str(python), "-m", "nox_python_standards", "check"],
-        cwd=consumer / "src",
-        env=env,
-    )
-    run(
-        [
-            str(python),
-            "-c",
-            "from pathlib import Path; import nox_python_standards as package; "
-            f"assert Path(package.__file__).is_relative_to({str(environment)!r})",
-        ],
-        cwd=consumer,
-        env=env,
-    )
-    sys.stdout.write(
-        "Wheel/sdist resources and clean non-editable installation passed.\n"
-    )
+        verify_installation(source, temporary / f"case-{index}", distribution, uv, env)
 
 
 if __name__ == "__main__":
