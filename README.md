@@ -325,17 +325,24 @@ uv run --locked nox-py-standards check
 uv run --locked python tools/check_coverage.py
 uv run --locked ruff format --config pyproject.toml --force-exclude --check src test
 uv run --locked ruff check --config pyproject.toml --force-exclude src test
-uv run --locked pyright
+uv run --locked pyright --project pyproject.toml
 ```
 
 For example, `extend-exclude = ["src"]` can drop application code from Ruff.
-The script checks both sample paths against Ruff's actual `--show-files`
-output. Pyright can succeed with zero files for `include = ["srrc"]`, or
+The script requires both sample paths in Ruff's `--show-files` output. A
+symlink under `test/` can receive the test exception, so it cannot stand in
+for a production path.
+
+Pyright can succeed with zero files for `include = ["srrc"]`, or
 check only tests for `include = ["test"]` even when they import production
-code. The script copies the config into a temporary directory, places an
-invalid assignment at each sample path and requires Pyright to report both.
-This checks discovery for those paths. The subsequent native commands check
-the real files. Each consumer owns its coverage expectations.
+code. Both Pyright runs select `pyproject.toml` explicitly to avoid picking
+up a parent `pyrightconfig.json`. The script copies the config to a temporary
+directory, reproduces environment markers along each sample path and requires
+Pyright to report an invalid assignment at each path. For example, a stray
+`src/pyvenv.cfg` can cause Pyright to skip all of `src/`. The probe keeps the
+working directory unchanged so relative PATH entries still locate Node.
+The final native commands check the real files. Each consumer chooses its
+own representative paths.
 
 ## CI and package development
 
@@ -357,7 +364,8 @@ uv run --locked python tools/verify_distribution.py
 ```
 
 [CI](.github/workflows/ci.yml) runs on Linux/macOS. Distribution verification
-checks the wheel and sdist metadata against `pyproject.toml`, verifies the wheel
+requires the exact `tomlkit` pin from `uv.lock` and verifies the installed version.
+It checks wheel and sdist metadata against `pyproject.toml`, verifies the wheel
 generator matches the setuptools pin and requires a byte-identical wheel when
 rebuilt from the sdist. Each wheel gets its own temporary Git consumers and
 non-editable installation. The check substitutes a local index for the private

@@ -4,12 +4,35 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
 SAMPLES = (Path("src/example.py"), Path("test/test_example.py"))
+_ENVIRONMENT_MARKERS = ("pyvenv.cfg", "bin/activate", "Scripts/activate", "conda-meta")
+
+
+def _stage_samples(root: Path) -> None:
+    shutil.copyfile("pyproject.toml", root / "pyproject.toml")
+    for path in SAMPLES:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text('sample: int = "wrong type"\n')
+
+    # Pyright can skip an entire directory based on marker presence alone.
+    # Reproduce that context without copying environment contents or running
+    # activation scripts. Pyright still decides which directories to exclude.
+    for parent in {directory for path in SAMPLES for directory in path.parents}:
+        for name in _ENVIRONMENT_MARKERS:
+            marker = parent / name
+            if marker.exists():
+                target = root / marker
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if marker.is_dir():
+                    target.mkdir(exist_ok=True)
+                else:
+                    target.touch()
 
 
 def check_coverage() -> None:
@@ -32,22 +55,21 @@ def check_coverage() -> None:
         ],
         text=True,
     )
-    selected = {Path(line).resolve() for line in listing.splitlines()}
+    # Ruff applies per-file rules to the path it selected. A symlink under
+    # test/ can have different lint exceptions from its target under src/.
+    selected = {os.path.abspath(line) for line in listing.splitlines()}
     for path in SAMPLES:
-        if path.resolve() not in selected:
+        if os.path.abspath(path) not in selected:
             raise SystemExit(f"Ruff skipped {path}")
 
     # A dependency listing includes imports outside Pyright's selected roots.
     # Require a diagnostic at each path using the consumer's own include rules.
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        shutil.copyfile("pyproject.toml", root / "pyproject.toml")
-        for path in SAMPLES:
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text('sample: int = "wrong type"\n')
+        _stage_samples(root)
+        # Keep relative PATH entries (including Node) anchored at the checkout.
         result = subprocess.run(
-            ["pyright", "--outputjson"],
-            cwd=root,
+            ["pyright", "--project", str(root / "pyproject.toml"), "--outputjson"],
             text=True,
             stdout=subprocess.PIPE,
             check=False,
@@ -55,7 +77,7 @@ def check_coverage() -> None:
         if result.returncode not in (0, 1):
             raise SystemExit(f"Pyright failed with exit code {result.returncode}")
         checked = {
-            Path(item["file"]).resolve()
+            Path(item["file"])
             for item in json.loads(result.stdout)["generalDiagnostics"]
             if item.get("rule") == "reportAssignmentType"
         }

@@ -22,6 +22,9 @@ from nox_python_standards.versions import (
     tool_environment,
 )
 
+_ROOT = Path(__file__).resolve().parents[1]
+_COVERAGE = str(_ROOT / "docs/examples/check_coverage.py")
+
 
 def test_check_only_probes_versions_and_never_repairs_source(
     consumer: Path, version_tools: Path
@@ -267,6 +270,17 @@ def test_native_ruff_reads_checked_local_configuration(consumer: Path) -> None:
     assert "line_length = 88" in lint.stdout
 
 
+@pytest.fixture
+def coverage_consumer(consumer: Path) -> Path:
+    (consumer / "test").mkdir()
+    (consumer / "test/test_example.py").write_text(
+        "from __future__ import annotations\n\nVALUE = 1\n"
+    )
+    replace(consumer, 'sources = ["src"]', 'sources = ["src", "test"]')
+    replace(consumer, 'include = ["src"]', 'include = ["src", "test"]')
+    return consumer
+
+
 @pytest.mark.parametrize(
     ("included", "excluded", "diagnostic"),
     [
@@ -280,21 +294,138 @@ def test_native_ruff_reads_checked_local_configuration(consumer: Path) -> None:
     ],
 )
 def test_consumer_ci_checks_native_source_and_test_coverage(
-    consumer: Path, included: list[str], excluded: list[str], diagnostic: str | None
+    coverage_consumer: Path,
+    included: list[str],
+    excluded: list[str],
+    diagnostic: str | None,
 ) -> None:
-    (consumer / "test").mkdir()
+    consumer = coverage_consumer
     (consumer / "test/test_example.py").write_text(
         "from example import VALUE\nassert VALUE == 1\n"
     )
-    replace(consumer, 'include = ["src"]', f"include = {json.dumps(included)}")
+    replace(consumer, 'include = ["src", "test"]', f"include = {json.dumps(included)}")
     replace(consumer, "extend-exclude = []", f"extend-exclude = {json.dumps(excluded)}")
-    script = Path(__file__).resolve().parents[1] / "docs/examples/check_coverage.py"
-    result = native(consumer, sys.executable, str(script))
+    result = native(consumer, sys.executable, _COVERAGE)
     if diagnostic is None:
         assert result.returncode == 0, result.stderr
     else:
         assert result.returncode == 1
         assert diagnostic in result.stderr
+
+
+def test_consumer_ci_ignores_parent_pyright_config(
+    coverage_consumer: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = tmp_path_factory.mktemp("parent")
+    project = shutil.copytree(coverage_consumer, parent / "checkout").resolve()
+    (project / "src/example.py").write_text('value: int = "broken"\n')
+    (parent / "pyrightconfig.json").write_text('{"include":["checkout/test"]}')
+    # Both the real checkout and the temporary probe inherit this parent.
+    monkeypatch.setenv("TMPDIR", str(parent))
+    probe = native(project, sys.executable, _COVERAGE)
+    assert probe.returncode == 0, probe.stderr
+
+    # Run the final Pyright command as documented, using the installed tools.
+    guide = (
+        (_ROOT / "README.md").read_text().split("### Verify consumer coverage in CI")[1]
+    )
+    recipe = guide.split("```sh\n", 1)[1].split("```", 1)[0]
+    prefix = "uv run --locked pyright"
+    command = next(line for line in recipe.splitlines() if line.startswith(prefix))
+    arguments = command.removeprefix(prefix).split()
+    result = native(project, "pyright", *arguments, "--outputjson")
+    assert result.returncode == 1, result.stderr
+    errors = json.loads(result.stdout)["generalDiagnostics"]
+    assert any(
+        item["rule"] == "reportAssignmentType"
+        and Path(item["file"]) == project / "src/example.py"
+        for item in errors
+    )
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["src/pyvenv.cfg", "src/bin/activate", "src/Scripts/activate", "test/conda-meta"],
+)
+def test_consumer_ci_detects_pyright_environment_exclusions(
+    coverage_consumer: Path, marker: str
+) -> None:
+    path = coverage_consumer / marker
+    if path.name == "conda-meta":
+        path.mkdir()
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("marker\n")
+    sample = "test/test_example.py" if marker.startswith("test/") else "src/example.py"
+    result = native(coverage_consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 1
+    assert f"Pyright skipped {sample}" in result.stderr
+
+
+def test_consumer_ci_respects_explicit_file_inside_marked_directory(
+    coverage_consumer: Path,
+) -> None:
+    (coverage_consumer / "src/pyvenv.cfg").touch()
+    replace(
+        coverage_consumer,
+        'include = ["src", "test"]',
+        'include = ["src/example.py", "test"]',
+    )
+    # Pyright still checks a named file even if it would skip the directory.
+    result = native(coverage_consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 0, result.stderr
+
+
+def test_consumer_ci_rejects_test_alias_for_excluded_source(
+    coverage_consumer: Path,
+) -> None:
+    consumer = coverage_consumer
+    (consumer / "src/example.py").write_text(
+        "from __future__ import annotations\n\n\nclass Example:\n    _value = 1\n\n\n"
+        "value = Example._value\n"
+    )
+    (consumer / "test/alias.py").symlink_to("../src/example.py")
+    args = ("check", "--config", "pyproject.toml", "--force-exclude", "src", "test")
+    assert "SLF001" in native(consumer, "ruff", *args).stdout
+    replace(consumer, "extend-exclude = []", 'extend-exclude = ["src"]')
+    assert native(consumer, "ruff", *args).returncode == 0
+    result = native(consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 1
+    assert "Ruff skipped src/example.py" in result.stderr
+
+
+def test_consumer_ci_keeps_relative_node_on_path(coverage_consumer: Path) -> None:
+    tools = coverage_consumer / "tools"
+    tools.mkdir()
+    node_bin = coverage_consumer / "node-bin"
+    node_bin.mkdir()
+    for name in ("ruff", "pyright", "node"):
+        installed = shutil.which(name)
+        assert installed is not None
+        directory = node_bin if name == "node" else tools
+        (directory / name).symlink_to(installed)
+    # Intercept python -m nodeenv if Pyright loses track of the relative entry.
+    (tools / "nodeenv.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_name('attempted').touch()\n"
+        "raise SystemExit(67)\n"
+    )
+    env = tool_environment() | {
+        "PATH": os.pathsep.join((str(tools), node_bin.name)),
+        "PYTHONPATH": str(tools),
+        "PYRIGHT_PYTHON_ENV_DIR": str(tools / "empty"),
+    }
+    result = subprocess.run(
+        [sys.executable, _COVERAGE],
+        cwd=coverage_consumer,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert not (tools / "attempted").exists()
+    assert result.returncode == 0, result.stderr
 
 
 def _type_errors(root: Path) -> set[tuple[Path, str]]:

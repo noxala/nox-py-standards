@@ -370,8 +370,6 @@ def verify_installation(
     package = tomllib.loads((source / "pyproject.toml").read_text())["project"]
     version = package["version"]
     dependencies = package["dependencies"]
-    if len(dependencies) != 1 or not dependencies[0].startswith("tomlkit=="):
-        raise RuntimeError("Expected only a pinned tomlkit runtime dependency")
     case.mkdir()
     environment = case / "environment"
     consumer = case / "consumer "
@@ -421,7 +419,9 @@ def verify_installation(
             "assert util.find_spec('pyright') is None\n"
             "assert util.find_spec('nox_python_standards.headers') is None\n"
             "assert util.find_spec('nox_python_standards.hooks') is None\n"
-            f"assert metadata.requires('nox-py-standards') == {dependencies!r}",
+            f"dependencies = {dependencies!r}\n"
+            "assert metadata.requires('nox-py-standards') == dependencies\n"
+            "assert dependencies == ['tomlkit==' + metadata.version('tomlkit')]",
         ],
         cwd=consumer,
         env=offline,
@@ -447,7 +447,7 @@ def verify_installation(
     paths = ["--config", "pyproject.toml", "--force-exclude", "src", "test"]
     run(["ruff", "format", "--check", *paths], cwd=consumer, env=offline)
     run(["ruff", "check", *paths], cwd=consumer, env=offline)
-    run(["pyright"], cwd=consumer, env=offline)
+    run(["pyright", "--project", "pyproject.toml"], cwd=consumer, env=offline)
     blocked = environment / "blocked"
     if blocked.exists():
         raise RuntimeError(
@@ -459,6 +459,17 @@ def verify_installation(
 
 
 def verify(root: Path, temporary: Path) -> None:
+    config = tomllib.loads((root / "pyproject.toml").read_text())
+    # A wildcard can select a newer release during a clean wheel installation
+    # even when the repository still uses its original locked version.
+    packages = tomllib.loads((root / "uv.lock").read_text())["package"]
+    versions = [p["version"] for p in packages if p["name"] == "tomlkit"]
+    if len(versions) != 1:
+        raise RuntimeError("Expected one tomlkit version in uv.lock")
+    expected = f"tomlkit=={versions[0]}"
+    if config["project"]["dependencies"] != [expected]:
+        raise RuntimeError(f"Expected only {expected} as pinned in uv.lock")
+
     uv = shutil.which("uv")
     if uv is None:
         raise RuntimeError("uv must be on PATH")
@@ -480,7 +491,6 @@ def verify(root: Path, temporary: Path) -> None:
     env["SOURCE_DATE_EPOCH"] = subprocess.check_output(
         ["git", "show", "-s", "--format=%ct", "HEAD"], cwd=root, text=True
     ).strip()
-    config = tomllib.loads((root / "pyproject.toml").read_text())
     version = config["project"]["version"]
     builder = next(
         (
