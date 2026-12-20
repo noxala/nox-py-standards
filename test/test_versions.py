@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from test_config import replace
+from test_config import RUFF_VERSION, replace
 
 from nox_python_standards import versions
 from nox_python_standards.cli import main
@@ -50,10 +50,12 @@ def test_check_rejects_drift_and_wrong_versions(
 ) -> None:
     if change == "approval":
         replace(
-            consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "v0.1.0"'
+            consumer,
+            f'authorized_version = "v{RUFF_VERSION}"',
+            'authorized_version = "v0.1.0"',
         )
     elif change == "dependency":
-        replace(consumer, '"ruff==0.15.14"', '"ruff>=0.15.14"')
+        replace(consumer, f'"ruff=={RUFF_VERSION}"', f'"ruff>={RUFF_VERSION}"')
     elif change == "config":
         replace(consumer, "line-length = 88", "line-length = 99")
     else:
@@ -94,9 +96,11 @@ def test_missing_or_broken_tool_is_reported(
 def test_sync_preserves_pins_and_approval_without_tool_probes(
     consumer: Path, version_tools: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    replace(consumer, '"ruff==0.15.14"', '"ruff==0.1.0"')
+    replace(consumer, f'"ruff=={RUFF_VERSION}"', '"ruff==0.1.0"')
     replace(
-        consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "v0.1.0"'
+        consumer,
+        f'authorized_version = "v{RUFF_VERSION}"',
+        'authorized_version = "v0.1.0"',
     )
     replace(consumer, "line-length = 88", "line-length = 99")
     # Keep Git available for repository discovery, but remove both tool executables.
@@ -115,11 +119,11 @@ def test_sync_preserves_pins_and_approval_without_tool_probes(
     "dependencies",
     [
         [],
-        ["ruff>=0.15.14"],
-        ["ruff==0.15.14", "ruff==0.15.14"],
+        ["ruff>=1.2.3"],
+        ["ruff==1.2.3", "ruff==1.2.3"],
         ["ruff @ https://example.test/tool.whl"],
-        ["ruff[extra]==0.15.14"],
-        ["ruff==0.15.14; python_version > '3'"],
+        ["ruff[extra]==1.2.3"],
+        ["ruff==1.2.3; python_version > '3'"],
     ],
 )
 def test_invalid_consumer_pins_are_rejected(dependencies: list[object]) -> None:
@@ -129,8 +133,8 @@ def test_invalid_consumer_pins_are_rejected(dependencies: list[object]) -> None:
 
 def test_included_groups_cannot_hide_tool_duplicates() -> None:
     groups: dict[str, object] = {
-        "dev": ["ruff==0.15.14", {"include-group": "other"}],
-        "other": ["ruff==0.15.14"],
+        "dev": ["ruff==1.2.3", {"include-group": "other"}],
+        "other": ["ruff==1.2.3"],
     }
     with pytest.raises(StandardsError, match="exactly one"):
         consumer_pin(group_values(groups, "dev"), "ruff")
@@ -416,7 +420,11 @@ def test_native_fix_approves_pt007_only_and_remains_idempotent(consumer: Path) -
 
 
 def test_native_ruff_version_requirement_blocks_edits(consumer: Path) -> None:
-    replace(consumer, 'required-version = "==0.15.14"', 'required-version = "==0.1.0"')
+    replace(
+        consumer,
+        f'required-version = "=={RUFF_VERSION}"',
+        'required-version = "==0.1.0"',
+    )
     source = consumer / "src/example.py"
     original = b"x=undefined_name\n"
     source.write_bytes(original)
