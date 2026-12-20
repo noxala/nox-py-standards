@@ -826,18 +826,26 @@ def test_router_tables_use_the_configured_shape(
 
 
 @pytest.mark.parametrize(
-    "delimiter",
-    ["", "| --- | -- | --- |\n", "| --- | --- <!-- note --> | --- |\n"],
-    ids=["missing", "short", "commented"],
+    ("read_column", "delimiter"),
+    [
+        ("Read", ""),
+        ("Read", "| --- | -- | --- |\n"),
+        ("Read", "| --- | --- <!-- note --> | --- |\n"),
+        ("See", "| -- | -- | -- |\n"),
+    ],
+    ids=["missing", "short", "commented", "wrong-header-and-short"],
 )
 @pytest.mark.parametrize("malformed_first", [True, False])
 def test_router_reports_invalid_delimiters_alongside_a_valid_table(
-    navigable_repository: Path, delimiter: str, malformed_first: bool
+    navigable_repository: Path, read_column: str, delimiter: str, malformed_first: bool
 ) -> None:
     router = navigable_repository / "ARCHITECTURE.md"
     original = router.read_text()
     header = "| Task | Read | Implementation authority |\n"
-    malformed = header + delimiter + "| Missing | Pending | `db_models/` |\n\n"
+    malformed = (
+        f"| Task | {read_column} | Implementation authority |\n"
+        f"{delimiter}| Missing | Pending | `db_models/` |\n\n"
+    )
     if malformed_first:
         updated = original.replace(header, malformed + header, 1)
     else:
@@ -848,10 +856,11 @@ def test_router_reports_invalid_delimiters_alongside_a_valid_table(
     table = 1 if malformed_first else 2
     assert result.returncode == 1
     assert (
-        f"ARCHITECTURE.md Task router table {table} requires a table header"
-        in result.stderr
+        f"ARCHITECTURE.md Task router table {table} requires a table header "
+        "with columns Task, Read, Implementation authority" in result.stderr
     )
     assert "and a delimiter row with at least three hyphens per column" in result.stderr
+    assert "has no task rows" not in result.stderr
 
 
 @pytest.mark.parametrize("comment", ["", "<!-- `application/absent.py` --> "])

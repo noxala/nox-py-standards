@@ -234,8 +234,11 @@ empty table-rule arrays, and malformed accepted-value settings fail configuratio
 validation. A header and its delimiter row each need a pipe. Configured table
 rules require at least three hyphens per delimiter cell, with optional alignment
 colons. Link discovery follows rendered tables with shorter delimiters as well.
-Catalog rules report matching headers with missing or malformed delimiters,
-including headers that follow valid tables.
+Catalog and router rules check every rendered table in scope. For example, if
+a second table uses `Task | See` above `-- | --` when the rule requires
+`Task | Read`, the checker reports both the expected columns and the minimum
+delimiter length. A matching header also triggers a diagnostic when its
+delimiter is missing or malformed.
 Outer pipes are optional for multi-column lines. A body line without a pipe has
 one cell. A numbered list after a rendered table starts a separate block.
 Leave a blank line between a table and surrounding prose to make its boundary

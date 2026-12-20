@@ -186,14 +186,15 @@ def _check_catalog_tables(
     errors: list[str] = []
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}"
+        columns_match = table.columns == rule.columns
+        if not columns_match:
+            errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
         if table.rows is None:
             errors.append(
                 f"{table_label} requires a delimiter row with at least three hyphens "
                 "per column"
             )
-            continue
-        if table.columns != rule.columns:
-            errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
+        if table.rows is None or not columns_match:
             continue
         if not table.rows:
             errors.append(f"{table_label} has no document rows")
@@ -359,11 +360,11 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
         )
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}" if len(tables) > 1 else label
-        if not table.rows:
-            errors.append(f"{table_label} has no task rows")
         if table.rows is None:
             errors.append(f"{table_label} {expected_table}")
             continue
+        if not table.rows:
+            errors.append(f"{table_label} has no task rows")
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue

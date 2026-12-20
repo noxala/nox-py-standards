@@ -655,7 +655,7 @@ def _table_spans(
             columns, following.body or "", minimum=minimum
         ):
             yield start, index, MarkdownTable(columns=columns, rows=tuple(rows))
-        elif columns == expected_columns:
+        elif expected_columns is not None:
             yield start, index, MarkdownTable(columns=columns, rows=None)
 
 
