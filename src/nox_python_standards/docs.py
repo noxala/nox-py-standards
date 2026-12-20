@@ -174,8 +174,9 @@ def _check_catalog_tables(
         section = markdown_section(text, rule.section)
         if section is None:
             return set(), [f"{source} is missing '## {rule.section}'"]
-        text = section
-    tables = markdown_tables(text)
+        tables = section.tables(expected_columns=rule.columns)
+    else:
+        tables = markdown_tables(text, expected_columns=rule.columns)
     if not tables:
         return set(), [
             f"{label} has no catalog tables; requires columns: "
@@ -185,7 +186,12 @@ def _check_catalog_tables(
     errors: list[str] = []
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}"
-        assert table.rows is not None
+        if table.rows is None:
+            errors.append(
+                f"{table_label} requires a delimiter row with at least three hyphens "
+                "per column"
+            )
+            continue
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue
@@ -279,7 +285,8 @@ def _check_path_groups(
         else:
             assert group.section is not None
             scope, kind = group.section, "section"
-            value = markdown_section(text, scope)
+            section = markdown_section(text, scope)
+            value = section.text if section is not None else None
         label = f"{source} {kind} '{scope}' path group '{group.name}'"
         if value is None:
             errors.append(f"{label} is missing its metadata field or section")
@@ -337,7 +344,7 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
     section = markdown_section(documents.text(source), rule.section)
     if section is None:
         return [f"{source} is missing '## {rule.section}'"]
-    tables = markdown_tables(section, expected_columns=rule.columns)
+    tables = section.tables(expected_columns=rule.columns)
     expected_table = (
         f"requires a table header with columns {', '.join(rule.columns)} "
         "and a delimiter row with at least three hyphens per column"
@@ -379,8 +386,9 @@ def _check_router(documents: _Documents, rule: Router) -> list[str]:
                 if column in rule.path_columns:
                     errors.extend(_check_paths(documents.root, cell_label, cell))
     # Router cells may contain prose and links without a literal source path.
-    if repo_paths_from_code_tokens(section):
-        errors.extend(_check_paths(documents.root, label, section))
+    section_text = section.text
+    if repo_paths_from_code_tokens(section_text):
+        errors.extend(_check_paths(documents.root, label, section_text))
     return errors
 
 
@@ -462,7 +470,7 @@ def documentation_errors(
                 if section is None:
                     errors.append(f"{path} is missing '## {heading}'")
                 else:
-                    errors.extend(_check_paths(root, f"{path} {heading}", section))
+                    errors.extend(_check_paths(root, f"{path} {heading}", section.text))
             errors.extend(_check_path_groups(root, path, text, metadata.path_groups))
     for router in configuration.routers:
         errors.extend(_check_router(documents, router))

@@ -179,6 +179,56 @@ def test_later_tables_receive_validation(
     assert "table 2" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("section", [None, "Guides"])
+@pytest.mark.parametrize("delimiter", ["| -- | -- |", "| --- |", ""])
+def test_secondary_matching_catalog_header_requires_valid_delimiter(
+    catalog_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    section: str | None,
+    delimiter: str,
+) -> None:
+    policy = _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
+    policy += """
+[[tool.nox-python-standards.docs.catalogs.tables]]
+columns = ["Document", "Status"]
+document-column = "Document"
+"""
+    if section is not None:
+        policy += f'section = "{section}"\n'
+    (catalog_consumer / "pyproject.toml").write_text(policy)
+    catalog = catalog_consumer / "docs/README.md"
+    catalog.write_text(
+        "# Catalog\n\n## Guides\n\n"
+        "| Document | Status |\n| --- | --- |\n"
+        "| [Guide](GUIDE.md) | Current |\n"
+        "| [Plan](PLAN.md) | Planned |\n"
+        "| [History](HISTORY.md) | Historical |\n\n"
+        f"| Document | Status |\n{delimiter}\n| No guide yet | Current |\n"
+    )
+
+    assert main([]) == 1
+    diagnostic = capsys.readouterr().err
+    label = "docs/README.md" + (" section 'Guides'" if section else "")
+    assert f"{label} table 2 requires a delimiter row" in diagnostic
+
+
+def test_catalog_table_after_prose_leaves_numbered_list_outside_rows(
+    catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog = catalog_consumer / "docs/README.md"
+    original = catalog.read_text()
+    catalog.write_text(
+        original.replace(
+            "## Guides\n\n" + _HEADER, "## Guides\n\nIntro\n" + _HEADER
+        ).replace(_PLAN_ROW, _PLAN_ROW + "2. API | [Broken](absent.md)\n")
+    )
+    assert main([]) == 1
+    assert (
+        capsys.readouterr().err
+        == "nox-docs-check: docs/README.md has broken link: absent.md\n"
+    )
+
+
 def test_list_links_cannot_bypass_table_coverage(
     catalog_consumer: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -205,15 +255,48 @@ def test_a_catalog_without_real_tables_fails(
     assert "has no catalog tables; requires columns:" in capsys.readouterr().err
 
 
-def test_link_list_remains_valid_without_table_rules(catalog_consumer: Path) -> None:
+@pytest.mark.parametrize(
+    "guide",
+    [
+        "[Guide](GUIDE.md)",
+        "> > Intro\n> 2. ```md\n>    [Example](absent.md)\n>    ```\n"
+        "> 3. [Guide](GUIDE.md)",
+    ],
+)
+def test_link_list_remains_valid_without_table_rules(
+    catalog_consumer: Path, guide: str
+) -> None:
     config = catalog_consumer / "pyproject.toml"
     config.write_text(
         _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
     )
     (catalog_consumer / "docs/README.md").write_text(
-        "[Guide](GUIDE.md)\n[Plan](PLAN.md)\n[History](HISTORY.md)\n"
+        f"{guide}\n\n[Plan](PLAN.md)\n[History](HISTORY.md)\n"
     )
     assert main([]) == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "continuation"), [("", ""), ("> ", "> "), ("- > ", "  > ")]
+)
+def test_simple_catalog_counts_only_rendered_table_links(
+    catalog_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    continuation: str,
+) -> None:
+    config = catalog_consumer / "pyproject.toml"
+    config.write_text(
+        _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
+    )
+    (catalog_consumer / "docs/README.md").write_text(
+        f"{first}| Task | Read |\n{continuation}| --- | --- |\n"
+        f"{continuation}| A | [Plan](PLAN.md) | [Guide](GUIDE.md) |\n"
+        f"{continuation}| B | [History](HISTORY.md) |\n"
+    )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "docs/GUIDE.md is not represented" in error
 
 
 def test_required_columns_default_to_all_columns(
@@ -314,8 +397,28 @@ def test_generated_status_qualifiers_remain_explicit(catalog_consumer: Path) -> 
     assert main([]) == 0
 
 
+@pytest.mark.parametrize(
+    ("index_text", "indexed"),
+    [
+        ("[0001](0001.md)\n", True),
+        ("> - ```md\n>   [0001](0001.md)\n>   ```\n", False),
+        (
+            "> > Intro\n> 2. ```md\n>    [0001](0001.md)\n>    ```\n"
+            "> 3. [Catalog](../README.md)\n",
+            False,
+        ),
+        (
+            "> | Name | Read |\n> | --- | --- |\n"
+            "> | ADR | Pending | [0001](0001.md) |\n",
+            False,
+        ),
+    ],
+)
 def test_cataloged_subtree_readme_retains_indirect_history_discovery(
     catalog_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    index_text: str,
+    indexed: bool,
 ) -> None:
     config = catalog_consumer / "pyproject.toml"
     config.write_text(
@@ -325,7 +428,7 @@ def test_cataloged_subtree_readme_retains_indirect_history_discovery(
         )
     )
     (catalog_consumer / "docs/adr").mkdir()
-    (catalog_consumer / "docs/adr/README.md").write_text("# ADRs\n[0001](0001.md)\n")
+    (catalog_consumer / "docs/adr/README.md").write_text(f"# ADRs\n\n{index_text}")
     (catalog_consumer / "docs/adr/0001.md").write_text(
         "# Old decision\n[Old](absent.md)\n"
     )
@@ -338,7 +441,9 @@ def test_cataloged_subtree_readme_retains_indirect_history_discovery(
             "`docs/adr/README.md` | |\n",
         )
     )
-    assert main([]) == 0
+    assert main([]) == (0 if indexed else 1)
+    if not indexed:
+        assert "docs/adr/0001.md is not represented" in capsys.readouterr().err
 
 
 def test_catalog_tables_require_at_least_one_document_row(
