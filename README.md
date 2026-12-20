@@ -344,6 +344,19 @@ working directory unchanged so relative PATH entries still locate Node.
 The final native commands check the real files. Each consumer chooses its
 own representative paths.
 
+Directory symlinks can affect Pyright's wildcard discovery in the real
+checkout. For example, with `include = ["src/**/pkg/*.py", "test"]` and
+`src/alias` pointing to `src/pkg`, Pyright can visit the directory through
+`src/alias` first. The alias path misses the glob, and Pyright can then
+skip `src/pkg` as already visited. The temporary probe can pass because
+it stages only the sample paths and environment markers.
+
+If `src/pkg` is the intended source tree, use `include = ["src/pkg", "test"]`.
+If you need the wildcard, add `"src/alias"` to Pyright's `exclude` list.
+With either setting, a deliberate type error in `src/pkg/example.py` in a
+scratch checkout should make `pyright --project pyproject.toml` report
+the error at that path.
+
 ## CI and package development
 
 Consumers run `uv run --locked nox-py-standards check` after locked installation,
