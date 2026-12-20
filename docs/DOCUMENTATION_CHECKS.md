@@ -1,7 +1,7 @@
 # Documentation checks
 
-`nox-docs-check` is a separate, read-only command shipped in
-`nox-python-standards` starting with 0.3.0. `nox-py-standards` continues to expose
+`nox-docs-check` is a separate, read-only command shipped in the
+`nox-py-standards` distribution. The `nox-py-standards` command exposes
 only `check` and `sync`. Repositories own their Makefiles, hooks, CI, and generated
 architecture reports.
 
@@ -375,31 +375,16 @@ This package checks its own documentation in CI. Tests cover configurable rules,
 failure diagnostics, configuration validation, read-only behavior, and both installed
 wheel forms; consumers retain only their invocation and any truly local generators.
 
-## Upgrading from 0.3.0
+## Upgrading an existing policy
 
-0.4.0 adds optional required navigation, router link/source columns, catalog table
-and content-coverage rules, workflow accepted values, and independent path groups.
-Existing compact policies and simple link-list catalogs retain their behavior when
-these settings are omitted. Two validation corrections can expose existing issues:
+Follow the [locked installation steps](../README.md#install-and-adopt), then
+run `uv run --locked nox-docs-check` with the consumer's existing policy.
+Resolve any newly reported failures before adding optional rules.
 
-- Unused reference definitions and code examples no longer count as navigation.
-  Add a real inline/reference link wherever a catalog relied on a declaration alone.
-- Configured catalog and router sources now receive link validation even when omitted
-  from general content selection or explicitly excluded. Repair their broken links;
-  historical bodies can remain separately indexed and excluded.
-
-After the release is published, update the exact package pin to `0.4.0` and refresh
-the consumer lockfile. Run `nox-py-standards check` and the consumer's docs check.
-Adopt the new optional rules explicitly, starting with real reading routes and
-broader maintained-root Markdown coverage. Review local status qualifiers, category
-authority roles, and directory entry-point choices before enabling stricter rules.
-Tool pins, manual Ruff approval, the `check/sync` contract, and generated-map freshness
-ownership are unchanged.
-
-The 0.4.0 preparation must merge before a `v0.4.0` release is published through the
-existing [publishing procedure](../README.md#publishing). A preparation PR or ordinary
-merge does not publish to PyPI. Follow the Publish run through its Linux/macOS
-quality, build/metadata, and PyPI upload jobs; confirm the published distributions
-before updating consumers. COMO rollout is tracked separately in
-[issue #10](https://github.com/noxala/nox-py-standards/issues/10), including the
-pin/lockfile, complete local policy, and representative failure checks.
+- Replace images, code examples and unused reference definitions with navigable
+  links where a route is required. Separate definitions from preceding paragraphs.
+- Check every table in a configured section. Repair headers, short delimiters
+  and extra cells. Move required links into visible columns.
+- Repair broken links in configured catalog, router and navigation sources,
+  including sources outside general content selection. Historical documents
+  can remain indexed with their bodies excluded.

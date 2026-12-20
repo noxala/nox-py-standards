@@ -267,6 +267,36 @@ def test_native_ruff_reads_checked_local_configuration(consumer: Path) -> None:
     assert "line_length = 88" in lint.stdout
 
 
+@pytest.mark.parametrize(
+    ("included", "excluded", "diagnostic"),
+    [
+        (["src", "test"], [], None),
+        (["srrc"], [], "Pyright skipped src/example.py"),
+        (["test"], [], "Pyright skipped src/example.py"),
+        (["src"], [], "Pyright skipped test/test_example.py"),
+        (["src", "test"], ["src"], "Ruff skipped src/example.py"),
+        (["src", "test"], ["test"], "Ruff skipped test/test_example.py"),
+        (["src", "test"], ["src", "test"], "Ruff skipped src/example.py"),
+    ],
+)
+def test_consumer_ci_checks_native_source_and_test_coverage(
+    consumer: Path, included: list[str], excluded: list[str], diagnostic: str | None
+) -> None:
+    (consumer / "test").mkdir()
+    (consumer / "test/test_example.py").write_text(
+        "from example import VALUE\nassert VALUE == 1\n"
+    )
+    replace(consumer, 'include = ["src"]', f"include = {json.dumps(included)}")
+    replace(consumer, "extend-exclude = []", f"extend-exclude = {json.dumps(excluded)}")
+    script = Path(__file__).resolve().parents[1] / "docs/examples/check_coverage.py"
+    result = native(consumer, sys.executable, str(script))
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert diagnostic in result.stderr
+
+
 def _type_errors(root: Path) -> set[tuple[Path, str]]:
     typed = native(root, "pyright", "--outputjson")
     assert typed.returncode == 1, typed.stderr
@@ -335,7 +365,7 @@ def test_synced_consumer_enforces_module_imports_with_root_recipe(
     test.write_text("VALUE='example'\n")
     # Adopt from scratch so weakening both the policy and this repo still fails.
     subprocess.run(["nox-py-standards", "sync"], cwd=tmp_path, check=True)
-    config = ("--config", "pyproject.toml")
+    config = ("--config", "pyproject.toml", "--force-exclude")
     paths = ("src", "test")
     settings = native(
         tmp_path, "ruff", "check", *config, "--show-settings", str(source)

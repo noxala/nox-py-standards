@@ -1,1 +1,2 @@
 recursive-include docs *.md *.toml
+include docs/examples/check_coverage.py
