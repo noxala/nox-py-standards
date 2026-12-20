@@ -25,7 +25,7 @@ requires-python = ">=3.14,<3.15"
 
 [dependency-groups]
 dev = [
-    "nox-py-standards==0.4.3",
+    "nox-py-standards==0.4.4",
     "ruff==0.15.14",
     "pyright==1.1.411",
 ]
@@ -172,8 +172,29 @@ Complete [compact](docs/examples/compact.toml) and
 [progressive-disclosure](docs/examples/progressive.toml) policy examples are tested
 in CI; adapt them explicitly to the consuming repository.
 
-Release 0.4.3 enables Ruff `PLC0415` (`import-outside-top-level`) in the shared
-policy. Consumer adoption flags imports inside functions and other blocks.
+## Upgrading to 0.4.4
+
+This release keeps the Ruff and Pyright pins and the manual approval unchanged.
+Review the [adoption diff](#install-and-adopt) and run the native checks in each
+consumer. Existing lockfiles keep the version selected by that repository.
+
+- **Worktree and sync.** Sync preserves the exact Git root and stages both
+  changes before replacement. If a repair could lose comments or change local
+  values, follow the [layout guidance](#what-happens-during-sync).
+- **Ruff discovery.** Check source spelling, symlinks and competing configs
+  under the [declared paths](#source-scope). Stubs, notebooks and explicitly
+  named scripts can expose previously hidden drift.
+- **Pyright.** A mismatched launcher or missing bundled JavaScript now fails
+  the [offline version check](#offline-version-checks). Reinstall the locked
+  tools and make Node.js available on PATH.
+- **Documentation.** Required routes need visible document links. Check
+  reference definitions, every matching table and links in configured sources.
+  See [upgrading an existing policy](docs/DOCUMENTATION_CHECKS.md#upgrading-an-existing-policy).
+
+When upgrading from before 0.4.3, also move imports to module scope for Ruff
+`PLC0415`. From 0.4.2 the distribution is named `nox-py-standards`. The Python
+namespace remains `nox_python_standards` and configuration stays under
+`[tool.nox-python-standards]`.
 
 ## Explain design decisions with worked examples
 
