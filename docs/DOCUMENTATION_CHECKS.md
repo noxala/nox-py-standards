@@ -234,9 +234,12 @@ empty table-rule arrays, and malformed accepted-value settings fail configuratio
 validation. A header and its delimiter row each need a pipe. Configured table
 rules require at least three hyphens per delimiter cell, with optional alignment
 colons. Link discovery follows rendered tables with shorter delimiters as well.
+Catalog rules report matching headers with missing or malformed delimiters,
+including headers that follow valid tables.
 Outer pipes are optional for multi-column lines. A body line without a pipe has
-one cell. Leave a blank line between a table and surrounding prose to make its
-boundary clear. Cells are single-line. Pipes inside cells, including escaped
+one cell. A numbered list after a rendered table starts a separate block.
+Leave a blank line between a table and surrounding prose to make its boundary
+clear. Cells are single-line. Pipes inside cells, including escaped
 pipes and pipes in code spans, are outside the supported table subset. Fenced,
 commented, and inline-code table examples cannot supply rows.
 

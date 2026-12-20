@@ -174,9 +174,9 @@ def _check_catalog_tables(
         section = markdown_section(text, rule.section)
         if section is None:
             return set(), [f"{source} is missing '## {rule.section}'"]
-        tables = section.tables()
+        tables = section.tables(expected_columns=rule.columns)
     else:
-        tables = markdown_tables(text)
+        tables = markdown_tables(text, expected_columns=rule.columns)
     if not tables:
         return set(), [
             f"{label} has no catalog tables; requires columns: "
@@ -186,7 +186,12 @@ def _check_catalog_tables(
     errors: list[str] = []
     for number, table in enumerate(tables, start=1):
         table_label = f"{label} table {number}"
-        assert table.rows is not None
+        if table.rows is None:
+            errors.append(
+                f"{table_label} requires a delimiter row with at least three hyphens "
+                "per column"
+            )
+            continue
         if table.columns != rule.columns:
             errors.append(f"{table_label} requires columns: {', '.join(rule.columns)}")
             continue

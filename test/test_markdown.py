@@ -204,6 +204,7 @@ def test_backticks_cannot_hide_navigation_in_another_paragraph() -> None:
         "> ---\n[Guide\n> continued](guide.md)",
         "> - [Guide\n> - continued](guide.md)",
         "> - [Guide\n- continued](guide.md)",
+        "> > [Guide\n> 2. continued](guide.md)",
         "- > [Guide\n> continued](guide.md)",
         "10. > 11. > [Guide\n    > 12. > continued](guide.md)",
         "> | Task | Read |\n> | --- | --- |\n> | A | Pending |\n"
@@ -383,3 +384,37 @@ def test_short_delimiter_limits_navigation_to_rendered_cells() -> None:
     assert markdown_tables(text) == ()
     table = markdown_tables(text, expected_columns=("Task", "Read"))[0]
     assert table.rows is None
+
+
+@pytest.mark.parametrize("intro", ["Intro", "Intro `code`", "Intro `unclosed"])
+def test_table_after_prose_ends_before_numbered_list(intro: str) -> None:
+    text = (
+        f"{intro}\n| Doc |\n| --- |\n| [Guide](guide.md) |\n"
+        "2. API | [Numbered](api.md)\n"
+    )
+    links, errors = markdown_links(text)
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md", "api.md"]
+    assert markdown_tables(text)[0].rows == (("[Guide](guide.md)",),)
+
+
+def test_inline_code_table_example_keeps_the_numbered_text_in_the_example() -> None:
+    text = (
+        "Intro `first line\n| Doc |\n| --- |\n| [Hidden](hidden.md) |\n"
+        "2. API | [Also hidden](absent.md)`\n\n[Guide](guide.md)\n"
+    )
+    links, errors = markdown_links(text)
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md"]
+    assert markdown_tables(text, expected_columns=("Doc",)) == ()
+
+
+def test_table_after_prose_ends_before_a_numbered_fence() -> None:
+    text = (
+        "Intro\n| Doc |\n| --- |\n| [Guide](guide.md) |\n"
+        "2. ```md\n   [Hidden](absent.md)\n   ```\n"
+        "3. [Numbered](api.md)\n"
+    )
+    links, errors = markdown_links(text)
+    assert not errors
+    assert [link.path_text for link in links] == ["guide.md", "api.md"]

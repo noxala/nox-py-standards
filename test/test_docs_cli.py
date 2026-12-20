@@ -312,3 +312,46 @@ def test_compact_navigation_keeps_nested_fences_separate_from_sibling_links(
         assert "README.md has broken link: missing.md" in error
     else:
         assert not error
+
+
+@pytest.mark.parametrize(
+    ("example_target", "visible_target", "expected_status"),
+    [("AGENTS.md", "missing.md", 1), ("missing.md", "AGENTS.md", 0)],
+)
+def test_compact_navigation_at_numbered_list_after_inner_quote(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    example_target: str,
+    visible_target: str,
+    expected_status: int,
+) -> None:
+    policy = Path(__file__).resolve().parents[1] / "docs/examples/compact.toml"
+    _write(docs_consumer, "pyproject.toml", policy.read_text())
+    _write(
+        docs_consumer,
+        "README.md",
+        f"# Package\n\n> > Intro\n> 2. ```md\n>    [Example]({example_target})\n"
+        f">    ```\n> 3. [Read next]({visible_target})\n",
+    )
+    assert main([]) == expected_status
+    error = capsys.readouterr().err
+    if expected_status:
+        assert "README.md requires a navigation link to AGENTS.md" in error
+        assert "README.md has broken link: missing.md" in error
+    else:
+        assert not error
+
+
+def test_compact_navigation_checks_numbered_list_after_table(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy = Path(__file__).resolve().parents[1] / "docs/examples/compact.toml"
+    _write(docs_consumer, "pyproject.toml", policy.read_text())
+    _write(
+        docs_consumer,
+        "README.md",
+        "# Package\n\nIntro\n| Doc |\n| --- |\n| [Guide](AGENTS.md) |\n"
+        "2. API | [Broken](missing.md)\n",
+    )
+    assert main([]) == 1
+    assert "README.md has broken link: missing.md" in capsys.readouterr().err

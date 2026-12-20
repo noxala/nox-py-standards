@@ -402,6 +402,7 @@ class _BlockLine:
     nested: bool
     continues_paragraph: bool = False
     lazy: bool = False
+    table_delimiter: bool = False
 
 
 def _quote_body(line: str) -> str | None:
@@ -476,17 +477,35 @@ def _table_delimiter(columns: tuple[str, ...], body: str, *, minimum: int) -> bo
     )
 
 
+def _following_paragraph_lines(
+    sources: list[str], start: int, containers: list[_Container]
+) -> Iterator[str]:
+    for index in range(start, len(sources)):
+        matched, body = _continue_containers(sources[index].rstrip("\r\n"), containers)
+        if (
+            _prose_boundary(body)
+            or _example_closer(body) is not None
+            or _start_container(body, interrupting=matched == len(containers))
+            is not None
+        ):
+            return
+        yield body
+
+
 def _block_lines(text: str) -> Iterator[_BlockLine]:
     """Track each quote and list item before interpreting the content of a line."""
     # None represents a block quote. List items require their content indentation
     # on later lines, in order from the outermost container to the innermost.
     containers: list[_Container] = []
     scope = 0
-    paragraph = False
+    paragraph: list[str] = []
+    paragraph_has_inline_examples = False
+    visible_paragraph: list[str] | None = None
     table = False
     example: re.Pattern[str] | None = None
     previous: _BlockLine | None = None
-    for source in text.splitlines(keepends=True):
+    sources = text.splitlines(keepends=True)
+    for index, source in enumerate(sources):
         raw = source.rstrip("\r\n")
         matched, body = _continue_containers(raw, containers)
         leaving = matched < len(containers)
@@ -498,14 +517,11 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
             )
             continue
         example = None
-        current = _start_container(
-            body,
-            interrupting=paragraph and (not leaving or containers[matched] is None),
-        )
+        current = _start_container(body, interrupting=bool(paragraph) and not leaving)
         closer = _example_closer(body)
         lazy = (
             leaving
-            and paragraph
+            and bool(paragraph)
             and current is None
             and closer is None
             and not _prose_boundary(body)
@@ -517,7 +533,8 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
                 containers.append(container)
                 current = _start_container(body, interrupting=False)
             scope += 1
-            paragraph = table = False
+            paragraph.clear()
+            table = False
             closer = _example_closer(body)
 
         hidden = closer is not None or (
@@ -527,7 +544,8 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
             if closer is not _COMMENT_END_RE or not closer.search(body):
                 example = closer
         if hidden or _prose_boundary(body):
-            paragraph = table = False
+            paragraph.clear()
+            table = False
             line = _BlockLine(
                 source=source,
                 body=None if hidden else body,
@@ -535,27 +553,49 @@ def _block_lines(text: str) -> Iterator[_BlockLine]:
                 nested=bool(containers),
             )
         else:
+            if not paragraph:
+                paragraph_has_inline_examples = False
+                visible_paragraph = None
             delimiter = False
             if (
                 paragraph
                 and not lazy
                 and previous is not None
-                and not previous.continues_paragraph
+                and not previous.lazy
                 and previous.body is not None
                 and (columns := _pipe_cells(previous.body)) is not None
             ):
                 delimiter = _table_delimiter(columns, body, minimum=1)
+                if delimiter and paragraph_has_inline_examples:
+                    # An apparent header can be inside an inline example that
+                    # closes later in the same paragraph.
+                    if visible_paragraph is None:
+                        tail = _following_paragraph_lines(
+                            sources, index + 1, containers
+                        )
+                        visible_paragraph = _without_inline_examples(
+                            "\n".join([*paragraph, body, *tail])
+                        ).split("\n")
+                    delimiter = "|" in visible_paragraph[len(paragraph) - 1]
             line = _BlockLine(
                 source=source,
                 body=body,
                 scope=scope,
                 nested=bool(containers),
-                continues_paragraph=paragraph and not delimiter,
+                continues_paragraph=bool(paragraph) and not delimiter,
                 lazy=lazy,
+                table_delimiter=delimiter,
             )
             table = table or delimiter
             # Table rows must explicitly continue their quote or list item.
-            paragraph = not table
+            if table:
+                paragraph.clear()
+            else:
+                paragraph.append(body)
+                paragraph_has_inline_examples = (
+                    paragraph_has_inline_examples
+                    or _INLINE_EXAMPLE_RE.search(body) is not None
+                )
         yield line
         previous = line
 
@@ -577,32 +617,27 @@ def _table_spans(
     expected_columns: tuple[str, ...] | None = None,
     minimum: int = 3,
 ) -> Iterator[tuple[int, int, MarkdownTable]]:
-    visible = "\n".join(
-        _without_inline_examples(block) for block in _prose_blocks(lines)
+    visible_lines = (
+        "\n".join(
+            _without_inline_examples(block) for block in _prose_blocks(lines)
+        ).split("\n")
+        if expected_columns is not None
+        else []
     )
-    visible_lines = visible.split("\n")
     index = 0
     while index < len(lines):
         line = lines[index]
         columns = _pipe_cells(line.body or "")
-        # Visibility excludes example headers. Container scope defines which rows
-        # belong to the table even when the quote or list prefixes differ.
-        if (
-            columns is None
-            or line.lazy
-            or "|" not in visible_lines[index]
-            or _prose_boundary(line.body or "")
-        ):
+        if columns is None or line.lazy or _prose_boundary(line.body or ""):
             index += 1
             continue
         following = lines[index + 1] if index + 1 < len(lines) else None
         if (
             following is None
             or following.scope != line.scope
-            or following.lazy
-            or not _table_delimiter(columns, following.body or "", minimum=minimum)
+            or not following.table_delimiter
         ):
-            if columns == expected_columns:
+            if columns == expected_columns and "|" in visible_lines[index]:
                 yield index, index + 1, MarkdownTable(columns=columns, rows=None)
             index += 1
             continue
@@ -616,7 +651,12 @@ def _table_spans(
                 break
             rows.append(_pipe_cells(body) or (body.strip(),))
             index += 1
-        yield start, index, MarkdownTable(columns=columns, rows=tuple(rows))
+        if minimum == 1 or _table_delimiter(
+            columns, following.body or "", minimum=minimum
+        ):
+            yield start, index, MarkdownTable(columns=columns, rows=tuple(rows))
+        elif columns == expected_columns:
+            yield start, index, MarkdownTable(columns=columns, rows=None)
 
 
 def _link_scopes(lines: list[_BlockLine]) -> Iterator[str]:
