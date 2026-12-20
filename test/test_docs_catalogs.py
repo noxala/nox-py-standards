@@ -180,11 +180,20 @@ def test_later_tables_receive_validation(
 
 
 @pytest.mark.parametrize("section", [None, "Guides"])
-@pytest.mark.parametrize("delimiter", ["| -- | -- |", "| --- |", ""])
-def test_secondary_matching_catalog_header_requires_valid_delimiter(
+@pytest.mark.parametrize(
+    ("status_column", "delimiter"),
+    [
+        ("Status", "| -- | -- |"),
+        ("Status", "| --- |"),
+        ("Status", ""),
+        ("State", "| -- | -- |"),
+    ],
+)
+def test_secondary_catalog_table_requires_valid_delimiter(
     catalog_consumer: Path,
     capsys: pytest.CaptureFixture[str],
     section: str | None,
+    status_column: str,
     delimiter: str,
 ) -> None:
     policy = _POLICY.split("[[tool.nox-python-standards.docs.catalogs.tables]]")[0]
@@ -203,13 +212,15 @@ document-column = "Document"
         "| [Guide](GUIDE.md) | Current |\n"
         "| [Plan](PLAN.md) | Planned |\n"
         "| [History](HISTORY.md) | Historical |\n\n"
-        f"| Document | Status |\n{delimiter}\n| No guide yet | Current |\n"
+        f"| Document | {status_column} |\n{delimiter}\n| No guide yet | Current |\n"
     )
 
     assert main([]) == 1
     diagnostic = capsys.readouterr().err
     label = "docs/README.md" + (" section 'Guides'" if section else "")
     assert f"{label} table 2 requires a delimiter row" in diagnostic
+    if status_column == "State":
+        assert f"{label} table 2 requires columns: Document, Status" in diagnostic
 
 
 def test_catalog_table_after_prose_leaves_numbered_list_outside_rows(
