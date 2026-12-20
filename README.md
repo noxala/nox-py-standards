@@ -3,44 +3,85 @@
 Shared Noxala Python settings, checked against complete local `pyproject.toml`
 files. Each repository owns its Makefile, hooks, CI and native tool commands.
 
-From 0.4.2, the distribution is named `nox-py-standards`, matching its GitHub
-repository and CLI. Published files use the `nox_py_standards` prefix. The Python
-import namespace remains `nox_python_standards`, and configuration continues to
-use `[tool.nox-python-standards]`. Replace the old dependency name when upgrading;
-existing release tags and artifacts are not renamed or overwritten.
-
 ## Install and adopt
 
-Use the Python/uv versions in [pyproject.toml](pyproject.toml), Git, and Node.js
-on PATH for `check`.
+Start with a Git checkout containing `src/` and `test/`, uv 0.13.6 or later,
+Python 3.14.10 and Node.js on PATH. Use an approved Artifact Registry reader
+for the private package. Supply a short-lived token to uv through
+`UV_INDEX_NOXALA_USERNAME` (`oauth2accesstoken`) and
+`UV_INDEX_NOXALA_PASSWORD` (the token) for the install. Keep credentials out of
+project files and the lockfile. See the [registry access contract](https://github.com/noxala/gcp-infrastructure/blob/master/docs/PYTHON_PACKAGES.md#access-boundaries).
 
-Configure authenticated access to the private registry (see [publishing](#publishing)),
-then add development dependencies with an exact version and the
-[approved tool versions](src/nox_python_standards/resources/versions.json):
+Merge this example into the consumer's `pyproject.toml`. Keep its project
+metadata, adapt the source paths and review the Ruff approval separately.
+Only `nox-py-standards` uses the private index. Public dependencies use the
+default index.
 
 ```toml
+[project]
+name = "example-consumer"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+
 [dependency-groups]
 dev = [
-    "nox-py-standards==0.4.3",
+    "nox-py-standards==0.4.4",
     "ruff==0.15.14",
     "pyright==1.1.411",
 ]
 
+[tool.uv.dependency-groups]
+dev = { requires-python = ">=3.14.10,<3.15" }
+
+[[tool.uv.index]]
+name = "noxala"
+url = "https://us-central1-python.pkg.dev/prj-noxala-org-bootstrap-e7b2/noxala-org-python/simple/"
+explicit = true
+authenticate = "always"
+
+[tool.uv.sources]
+nox-py-standards = { index = "noxala" }
+
 [tool.nox-python-standards]
-sources = ["."]
+sources = ["src", "test"]
 dependency-group = "dev"
 
 [tool.nox-python-standards.ruff]
 authorized_version = "v0.15.14"  # manual approval
+
+[tool.ruff]
+target-version = "py314"
+extend-exclude = ["vendor"]
+
+[tool.pyright]
+include = ["src", "test"]
+extraPaths = ["src"]
 ```
 
-Keep local path/exclusion/import settings. Lock and install dependencies, run
-`uv run nox-py-standards sync`, then review and commit the config, lockfile and
-`.noxala/PYTHON_CONVENTIONS.md`. Root agent instructions should require that
-snapshot before Python edits and state repository-specific rules.
+uv resolves the declared Python range even when the active interpreter is
+3.14.10. The application above supports earlier 3.14 releases. The optional
+`[tool.uv.dependency-groups]` entry restricts only development to the package's
+`>=3.14.10,<3.15` range. Omit it when the project already requires that range.
 
-For upgrades, review the release, update pins/lockfile, install, and explicitly
-sync. Ruff version changes require separate manual approval.
+Run these commands from the Git root on first adoption or a reviewed upgrade.
+
+```sh
+uv lock --python 3.14.10
+uv sync --locked --python 3.14.10
+uv run --locked nox-py-standards sync
+git diff -- pyproject.toml uv.lock .noxala/PYTHON_CONVENTIONS.md
+uv run --locked nox-py-standards check
+```
+
+Inspect the conventions file separately on first adoption because Git omits
+untracked files from the diff. Review and commit all three files. Require the
+snapshot in the repository's agent instructions. Keep local paths, exclusions,
+import classification and native tool commands in the consumer.
+
+The consumer pins the standards package and commits its lockfile. The installed
+`check` verifies the Ruff and Pyright pins, their actual versions and the
+manual Ruff approval. A tool upgrade requires deliberate changes to the pins
+and a separate review of [approved versions](src/nox_python_standards/resources/versions.json).
 
 ## Check and sync
 
@@ -131,8 +172,29 @@ Complete [compact](docs/examples/compact.toml) and
 [progressive-disclosure](docs/examples/progressive.toml) policy examples are tested
 in CI; adapt them explicitly to the consuming repository.
 
-Release 0.4.3 enables Ruff `PLC0415` (`import-outside-top-level`) in the shared
-policy. Consumer adoption flags imports inside functions and other blocks.
+## Upgrading to 0.4.4
+
+This release keeps the Ruff and Pyright pins and the manual approval unchanged.
+Review the [adoption diff](#install-and-adopt) and run the native checks in each
+consumer. Existing lockfiles keep the version selected by that repository.
+
+- **Worktree and sync.** Sync preserves the exact Git root and stages both
+  changes before replacement. If a repair could lose comments or change local
+  values, follow the [layout guidance](#what-happens-during-sync).
+- **Ruff discovery.** Check source spelling, symlinks and competing configs
+  under the [declared paths](#source-scope). Stubs, notebooks and explicitly
+  named scripts can expose previously hidden drift.
+- **Pyright.** A mismatched launcher or missing bundled JavaScript now fails
+  the [offline version check](#offline-version-checks). Reinstall the locked
+  tools and make Node.js available on PATH.
+- **Documentation.** Required routes need visible document links. Check
+  reference definitions, every matching table and links in configured sources.
+  See [upgrading an existing policy](docs/DOCUMENTATION_CHECKS.md#upgrading-an-existing-policy).
+
+When upgrading from before 0.4.3, also move imports to module scope for Ruff
+`PLC0415`. From 0.4.2 the distribution is named `nox-py-standards`. The Python
+namespace remains `nox_python_standards` and configuration stays under
+`[tool.nox-python-standards]`.
 
 ## Explain design decisions with worked examples
 
@@ -175,9 +237,9 @@ and linter use it even without `requires-python`. Run from the Git root.
 ```make
 ruff:
 	uv run --locked nox-py-standards check
-	uv run --locked ruff format --config pyproject.toml src test
-	uv run --locked ruff check --config pyproject.toml --fix src test
-	uv run --locked ruff format --config pyproject.toml src test
+	uv run --locked ruff format --config pyproject.toml --force-exclude src test
+	uv run --locked ruff check --config pyproject.toml --force-exclude --fix src test
+	uv run --locked ruff format --config pyproject.toml --force-exclude src test
 ```
 
 Suppose `src/lib/ruff.toml` promotes RUF015 to a safe fix. With automatic
@@ -206,6 +268,18 @@ Write `select` in `[tool.ruff.lint]`. Quoting the whole key as `"lint.select"`
 under `[tool.ruff]` creates a single unknown name. Keep file globs such as
 `"test/**/*.py"` quoted in the per-file table.
 
+Consumers that need private access in tests may add either of these settings to
+the corresponding table. These are the supported exceptions for `test/`. A root
+of `"."` or a glob such as `"src/**/*.py"` fails both commands.
+
+```toml
+[tool.ruff.lint]
+per-file-ignores = { "test/**/*.py" = ["SLF001"] }
+
+[tool.pyright]
+executionEnvironments = [{ root = "test", reportPrivateUsage = "none" }]
+```
+
 ### Source scope
 
 Declare existing, nonblank, Git-root-relative paths in `sources`. Use `"."`
@@ -231,12 +305,57 @@ participate in both source discovery and documentation selection.
 Keep native paths and exclusions aligned with the
 [Git inventory](src/nox_python_standards/repository.py). It skips vendor,
 virtual environment and build directories. Exclude those directories from
-Ruff where needed and keep its inputs within `sources`. Inspect the files
-with `uv run --locked ruff check --config pyproject.toml --show-files src test`.
-The standards check does not evaluate Ruff's globs or verify native coverage.
+Ruff where needed and keep its inputs within `sources`. Use `--force-exclude`
+so Ruff respects exclusions even for paths named on the command line.
 
 Policy originated in [COMO](https://github.com/noxala/como/tree/da28acec147d114270ba4524f51a47a5afb2515e);
 this package has no consumer dependency.
+
+### Verify consumer coverage in CI
+
+After locked installation, run the standards gate first. Copy the
+[coverage example](docs/examples/check_coverage.py) to `tools/check_coverage.py`
+in the consumer. Set `SAMPLES` to existing repository-relative files, one from
+each required production and test tree. Adapt the Ruff paths in the script
+and the commands together. The example uses `src/example.py` and
+`test/test_example.py`.
+
+```sh
+uv run --locked nox-py-standards check
+uv run --locked python tools/check_coverage.py
+uv run --locked ruff format --config pyproject.toml --force-exclude --check src test
+uv run --locked ruff check --config pyproject.toml --force-exclude src test
+uv run --locked pyright --project pyproject.toml
+```
+
+For example, `extend-exclude = ["src"]` can drop application code from Ruff.
+The script requires both sample paths in Ruff's `--show-files` output. A
+symlink under `test/` can receive the test exception, so it cannot stand in
+for a production path.
+
+Pyright can succeed with zero files for `include = ["srrc"]`, or
+check only tests for `include = ["test"]` even when they import production
+code. Both Pyright runs select `pyproject.toml` explicitly to avoid picking
+up a parent `pyrightconfig.json`. The script copies the config to a temporary
+directory, reproduces environment markers along each sample path and requires
+Pyright to report an invalid assignment at each path. For example, a stray
+`src/pyvenv.cfg` can cause Pyright to skip all of `src/`. The probe keeps the
+working directory unchanged so relative PATH entries still locate Node.
+The final native commands check the real files. Each consumer chooses its
+own representative paths.
+
+Directory symlinks can affect Pyright's wildcard discovery in the real
+checkout. For example, with `include = ["src/**/pkg/*.py", "test"]` and
+`src/alias` pointing to `src/pkg`, Pyright can visit the directory through
+`src/alias` first. The alias path misses the glob, and Pyright can then
+skip `src/pkg` as already visited. The temporary probe can pass because
+it stages only the sample paths and environment markers.
+
+If `src/pkg` is the intended source tree, use `include = ["src/pkg", "test"]`.
+If you need the wildcard, add `"src/alias"` to Pyright's `exclude` list.
+With either setting, a deliberate type error in `src/pkg/example.py` in a
+scratch checkout should make `pyright --project pyproject.toml` report
+the error at that path.
 
 ## CI and package development
 
@@ -258,13 +377,23 @@ uv run --locked python tools/verify_distribution.py
 ```
 
 [CI](.github/workflows/ci.yml) runs on Linux/macOS. Distribution verification
-checks the wheel and sdist metadata against `pyproject.toml`, verifies the wheel
+requires the exact `tomlkit` pin from `uv.lock` and verifies the installed version.
+It checks wheel and sdist metadata against `pyproject.toml`, verifies the wheel
 generator matches the setuptools pin and requires a byte-identical wheel when
-rebuilt from the sdist. It checks both commands' exact `--version` output in each
-non-editable installation and exercises sync without tools and check with
-missing/present tools.
+rebuilt from the sdist. Each wheel gets its own temporary Git consumers and
+non-editable installation. The check substitutes a local index for the private
+endpoint in the [adoption example](#install-and-adopt), exercises the Python
+range with and without the dev restriction, then verifies both CLI versions.
 
-Require `ci-gate` before merging. On pull requests it requires both quality jobs
+Each run tests the compact and advanced docs policies, first and repeat sync,
+missing and matching tools, stale approval, conflicting settings and worktree
+selection. It checks for consumer imports, database connections and network
+access during CLI runs. Finally, it runs the coverage example and native checks.
+An authenticated installation from the private registry is a separate
+[post-publication check](#publish-and-retry).
+
+Require [`ci-gate`](https://github.com/noxala/nox-py-standards/rules/26653436)
+before merging. On pull requests it requires both quality jobs
 and the [read-only release detector](.github/workflows/detect-release.yml).
 The detector compares the base commit to the proposed merge. A change to the
 description alone leaves its tag output empty. A version change selects the tag
@@ -277,14 +406,9 @@ Licensed under [0BSD](LICENSE). Releases publish wheels and sdists to the privat
 Google Artifact Registry `noxala-org-python` in `us-central1`, project
 `prj-noxala-org-bootstrap-e7b2`. No PyPI upload or stored publishing secret is used.
 
-Before the first upload, extend and apply the organization
-[registry access contract](https://github.com/noxala/gcp-infrastructure/blob/master/docs/PYTHON_PACKAGES.md)
-to admit this repository's immutable numeric identity, caller
-`noxala/nox-py-standards/.github/workflows/publish.yml`, and reusable publisher
-`noxala/nox-py-standards/.github/workflows/publish-python.yml@refs/heads/master`.
-The existing cloud policy admits only `nox-py-common`; these workflows alone do
-not grant access. Local installation and consumer CI also need reviewed reader
-access and a resolver-scoped private index; keep public dependencies on PyPI.
+The [registry access contract](https://github.com/noxala/gcp-infrastructure/blob/master/docs/PYTHON_PACKAGES.md#access-boundaries)
+binds the publisher identity to this repository's `publish.yml` caller and
+the reusable `publish-python.yml` workflow on protected `master`.
 
 Merging a change to `[project].version` in `pyproject.toml` into `master`
 automatically creates `v<version>` at that exact commit and starts the existing
@@ -332,8 +456,7 @@ with the pinned uv and Python. Compare the wheel, normalized sdist and
 `SHA256SUMS` byte for byte before merging. Older tags retain their own build
 requirements.
 
-The `v0.4.3` release assets are `nox_py_standards-0.4.3-py3-none-any.whl` and
-`nox_py_standards-0.4.3.tar.gz`. For an existing tag of the renamed distribution, run
+For an existing tag of the renamed distribution, run
 **Actions → Release assets → Run workflow** from `master` with that tag. Select
 `registry-only` to retain existing GitHub assets, including immutable releases.
 The rebuilt wheel must match any existing wheel asset. Source archive timestamps,
@@ -343,6 +466,8 @@ registry files are skipped; different bytes fail without overwriting anything.
 Tags before 0.4.2 contain the old distribution name and are rejected by the renamed
 publisher. Publish the new release instead of moving old tags or renaming old files.
 
-Verify a successful live upload and authenticated consumer installs before making
-the repository private or deleting existing PyPI releases. Existing consumers
-and lockfiles must be migrated separately; this change does not update them.
+Record the automatic release and publisher runs, merged commit, tag and
+distribution hashes. With a reader identity, use the [adoption example](#install-and-adopt)
+in a fresh Git checkout with an empty uv cache. Check that the locked wheel
+hash matches the release's `SHA256SUMS`, then verify both installed commands'
+`--version` output. Consumers review and commit upgrades separately.

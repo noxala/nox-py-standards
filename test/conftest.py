@@ -5,11 +5,18 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 import pytest
 import tomlkit
 
 from nox_python_standards.config import Configuration, policy
+from nox_python_standards.versions import release_pins
+
+_PROJECT = tomllib.loads(
+    (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+)
+_APPROVAL = _PROJECT["tool"]["nox-python-standards"]["ruff"]["authorized_version"]
 
 
 @pytest.fixture
@@ -21,12 +28,14 @@ def consumer(tmp_path: Path) -> Path:
     )
     document = tomlkit.document()
     document["project"] = {"name": "example", "version": "0.1.0"}
-    document["dependency-groups"] = {"dev": ["ruff==0.15.14", "pyright==1.1.411"]}
+    document["dependency-groups"] = {
+        "dev": [f"{name}=={version}" for name, version in release_pins().items()]
+    }
     document["tool"] = {
         "nox-python-standards": {
             "sources": ["src"],
             "dependency-group": "dev",
-            "ruff": {"authorized_version": "v0.15.14"},
+            "ruff": {"authorized_version": _APPROVAL},
         },
         "ruff": {
             "target-version": "py314",
@@ -60,7 +69,7 @@ def version_tools(consumer: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = consumer / "bin"
     directory.mkdir()
     log = consumer / "versions.log"
-    for name, version in (("ruff", "0.15.14"), ("pyright", "1.1.411")):
+    for name, version in release_pins().items():
         executable = directory / name
         executable.write_text(
             f"#!{sys.executable}\n"

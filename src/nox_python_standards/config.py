@@ -24,6 +24,12 @@ from nox_python_standards.repository import (
 PROJECT = Path("pyproject.toml")
 SNAPSHOT = Path(".noxala/PYTHON_CONVENTIONS.md")
 _RESOURCE_ROOT = resources.files("nox_python_standards").joinpath("resources")
+_LOCAL_EXAMPLES = {
+    "private-test-rules": 'per-file-ignores = { "test/**/*.py" = ["SLF001"] }',
+    "test-environments": (
+        'executionEnvironments = [{ root = "test", reportPrivateUsage = "none" }]'
+    ),
+}
 
 
 def resource(name: str) -> str:
@@ -98,10 +104,12 @@ def validate_boundary(tool: dict[str, object]) -> None:
         if prefix in shared:
             return  # Missing/wrong shared values are checked separately and repairable.
         if prefix in local:
-            if not local_valid(value, local[prefix]):
+            kind = local[prefix]
+            if not local_valid(value, kind):
+                expected = _LOCAL_EXAMPLES.get(kind, kind)
                 raise StandardsError(
-                    f"pyproject.toml: tool.{prefix}: invalid consumer value {value!r}; "
-                    f"expected {local[prefix]} (see installed ownership.json)"
+                    f"pyproject.toml: tool.{prefix}: invalid consumer value {value!r}. "
+                    f"Expected {expected} (see installed ownership.json)"
                 )
             return
         if not any(key.startswith(prefix + ".") for key in keys):

@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from test_config import replace
+from test_config import RUFF_VERSION, replace
 
 from nox_python_standards import versions
 from nox_python_standards.cli import main
@@ -21,6 +21,9 @@ from nox_python_standards.versions import (
     release_pins,
     tool_environment,
 )
+
+_ROOT = Path(__file__).resolve().parents[1]
+_COVERAGE = str(_ROOT / "docs/examples/check_coverage.py")
 
 
 def test_check_only_probes_versions_and_never_repairs_source(
@@ -50,10 +53,12 @@ def test_check_rejects_drift_and_wrong_versions(
 ) -> None:
     if change == "approval":
         replace(
-            consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "v0.1.0"'
+            consumer,
+            f'authorized_version = "v{RUFF_VERSION}"',
+            'authorized_version = "v0.1.0"',
         )
     elif change == "dependency":
-        replace(consumer, '"ruff==0.15.14"', '"ruff>=0.15.14"')
+        replace(consumer, f'"ruff=={RUFF_VERSION}"', f'"ruff>={RUFF_VERSION}"')
     elif change == "config":
         replace(consumer, "line-length = 88", "line-length = 99")
     else:
@@ -94,9 +99,11 @@ def test_missing_or_broken_tool_is_reported(
 def test_sync_preserves_pins_and_approval_without_tool_probes(
     consumer: Path, version_tools: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    replace(consumer, '"ruff==0.15.14"', '"ruff==0.1.0"')
+    replace(consumer, f'"ruff=={RUFF_VERSION}"', '"ruff==0.1.0"')
     replace(
-        consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "v0.1.0"'
+        consumer,
+        f'authorized_version = "v{RUFF_VERSION}"',
+        'authorized_version = "v0.1.0"',
     )
     replace(consumer, "line-length = 88", "line-length = 99")
     # Keep Git available for repository discovery, but remove both tool executables.
@@ -115,11 +122,11 @@ def test_sync_preserves_pins_and_approval_without_tool_probes(
     "dependencies",
     [
         [],
-        ["ruff>=0.15.14"],
-        ["ruff==0.15.14", "ruff==0.15.14"],
+        ["ruff>=1.2.3"],
+        ["ruff==1.2.3", "ruff==1.2.3"],
         ["ruff @ https://example.test/tool.whl"],
-        ["ruff[extra]==0.15.14"],
-        ["ruff==0.15.14; python_version > '3'"],
+        ["ruff[extra]==1.2.3"],
+        ["ruff==1.2.3; python_version > '3'"],
     ],
 )
 def test_invalid_consumer_pins_are_rejected(dependencies: list[object]) -> None:
@@ -129,8 +136,8 @@ def test_invalid_consumer_pins_are_rejected(dependencies: list[object]) -> None:
 
 def test_included_groups_cannot_hide_tool_duplicates() -> None:
     groups: dict[str, object] = {
-        "dev": ["ruff==0.15.14", {"include-group": "other"}],
-        "other": ["ruff==0.15.14"],
+        "dev": ["ruff==1.2.3", {"include-group": "other"}],
+        "other": ["ruff==1.2.3"],
     }
     with pytest.raises(StandardsError, match="exactly one"):
         consumer_pin(group_values(groups, "dev"), "ruff")
@@ -263,6 +270,164 @@ def test_native_ruff_reads_checked_local_configuration(consumer: Path) -> None:
     assert "line_length = 88" in lint.stdout
 
 
+@pytest.fixture
+def coverage_consumer(consumer: Path) -> Path:
+    (consumer / "test").mkdir()
+    (consumer / "test/test_example.py").write_text(
+        "from __future__ import annotations\n\nVALUE = 1\n"
+    )
+    replace(consumer, 'sources = ["src"]', 'sources = ["src", "test"]')
+    replace(consumer, 'include = ["src"]', 'include = ["src", "test"]')
+    return consumer
+
+
+@pytest.mark.parametrize(
+    ("included", "excluded", "diagnostic"),
+    [
+        (["src", "test"], [], None),
+        (["srrc"], [], "Pyright skipped src/example.py"),
+        (["test"], [], "Pyright skipped src/example.py"),
+        (["src"], [], "Pyright skipped test/test_example.py"),
+        (["src", "test"], ["src"], "Ruff skipped src/example.py"),
+        (["src", "test"], ["test"], "Ruff skipped test/test_example.py"),
+        (["src", "test"], ["src", "test"], "Ruff skipped src/example.py"),
+    ],
+)
+def test_consumer_ci_checks_native_source_and_test_coverage(
+    coverage_consumer: Path,
+    included: list[str],
+    excluded: list[str],
+    diagnostic: str | None,
+) -> None:
+    consumer = coverage_consumer
+    (consumer / "test/test_example.py").write_text(
+        "from example import VALUE\nassert VALUE == 1\n"
+    )
+    replace(consumer, 'include = ["src", "test"]', f"include = {json.dumps(included)}")
+    replace(consumer, "extend-exclude = []", f"extend-exclude = {json.dumps(excluded)}")
+    result = native(consumer, sys.executable, _COVERAGE)
+    if diagnostic is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert diagnostic in result.stderr
+
+
+def test_consumer_ci_ignores_parent_pyright_config(
+    coverage_consumer: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = tmp_path_factory.mktemp("parent")
+    project = shutil.copytree(coverage_consumer, parent / "checkout").resolve()
+    (project / "src/example.py").write_text('value: int = "broken"\n')
+    (parent / "pyrightconfig.json").write_text('{"include":["checkout/test"]}')
+    # Both the real checkout and the temporary probe inherit this parent.
+    monkeypatch.setenv("TMPDIR", str(parent))
+    probe = native(project, sys.executable, _COVERAGE)
+    assert probe.returncode == 0, probe.stderr
+
+    # Run the final Pyright command as documented, using the installed tools.
+    guide = (
+        (_ROOT / "README.md").read_text().split("### Verify consumer coverage in CI")[1]
+    )
+    recipe = guide.split("```sh\n", 1)[1].split("```", 1)[0]
+    prefix = "uv run --locked pyright"
+    command = next(line for line in recipe.splitlines() if line.startswith(prefix))
+    arguments = command.removeprefix(prefix).split()
+    result = native(project, "pyright", *arguments, "--outputjson")
+    assert result.returncode == 1, result.stderr
+    errors = json.loads(result.stdout)["generalDiagnostics"]
+    assert any(
+        item["rule"] == "reportAssignmentType"
+        and Path(item["file"]) == project / "src/example.py"
+        for item in errors
+    )
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["src/pyvenv.cfg", "src/bin/activate", "src/Scripts/activate", "test/conda-meta"],
+)
+def test_consumer_ci_detects_pyright_environment_exclusions(
+    coverage_consumer: Path, marker: str
+) -> None:
+    path = coverage_consumer / marker
+    if path.name == "conda-meta":
+        path.mkdir()
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("marker\n")
+    sample = "test/test_example.py" if marker.startswith("test/") else "src/example.py"
+    result = native(coverage_consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 1
+    assert f"Pyright skipped {sample}" in result.stderr
+
+
+def test_consumer_ci_respects_explicit_file_inside_marked_directory(
+    coverage_consumer: Path,
+) -> None:
+    (coverage_consumer / "src/pyvenv.cfg").touch()
+    replace(
+        coverage_consumer,
+        'include = ["src", "test"]',
+        'include = ["src/example.py", "test"]',
+    )
+    # Pyright still checks a named file even if it would skip the directory.
+    result = native(coverage_consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 0, result.stderr
+
+
+def test_consumer_ci_rejects_test_alias_for_excluded_source(
+    coverage_consumer: Path,
+) -> None:
+    consumer = coverage_consumer
+    (consumer / "src/example.py").write_text(
+        "from __future__ import annotations\n\n\nclass Example:\n    _value = 1\n\n\n"
+        "value = Example._value\n"
+    )
+    (consumer / "test/alias.py").symlink_to("../src/example.py")
+    args = ("check", "--config", "pyproject.toml", "--force-exclude", "src", "test")
+    assert "SLF001" in native(consumer, "ruff", *args).stdout
+    replace(consumer, "extend-exclude = []", 'extend-exclude = ["src"]')
+    assert native(consumer, "ruff", *args).returncode == 0
+    result = native(consumer, sys.executable, _COVERAGE)
+    assert result.returncode == 1
+    assert "Ruff skipped src/example.py" in result.stderr
+
+
+def test_consumer_ci_keeps_relative_node_on_path(coverage_consumer: Path) -> None:
+    tools = coverage_consumer / "tools"
+    tools.mkdir()
+    node_bin = coverage_consumer / "node-bin"
+    node_bin.mkdir()
+    for name in ("ruff", "pyright", "node"):
+        installed = shutil.which(name)
+        assert installed is not None
+        directory = node_bin if name == "node" else tools
+        (directory / name).symlink_to(installed)
+    # Intercept python -m nodeenv if Pyright loses track of the relative entry.
+    (tools / "nodeenv.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_name('attempted').touch()\n"
+        "raise SystemExit(67)\n"
+    )
+    env = tool_environment() | {
+        "PATH": os.pathsep.join((str(tools), node_bin.name)),
+        "PYTHONPATH": str(tools),
+        "PYRIGHT_PYTHON_ENV_DIR": str(tools / "empty"),
+    }
+    result = subprocess.run(
+        [sys.executable, _COVERAGE],
+        cwd=coverage_consumer,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert not (tools / "attempted").exists()
+    assert result.returncode == 0, result.stderr
+
+
 def _type_errors(root: Path) -> set[tuple[Path, str]]:
     typed = native(root, "pyright", "--outputjson")
     assert typed.returncode == 1, typed.stderr
@@ -331,7 +496,7 @@ def test_synced_consumer_enforces_module_imports_with_root_recipe(
     test.write_text("VALUE='example'\n")
     # Adopt from scratch so weakening both the policy and this repo still fails.
     subprocess.run(["nox-py-standards", "sync"], cwd=tmp_path, check=True)
-    config = ("--config", "pyproject.toml")
+    config = ("--config", "pyproject.toml", "--force-exclude")
     paths = ("src", "test")
     settings = native(
         tmp_path, "ruff", "check", *config, "--show-settings", str(source)
@@ -416,7 +581,11 @@ def test_native_fix_approves_pt007_only_and_remains_idempotent(consumer: Path) -
 
 
 def test_native_ruff_version_requirement_blocks_edits(consumer: Path) -> None:
-    replace(consumer, 'required-version = "==0.15.14"', 'required-version = "==0.1.0"')
+    replace(
+        consumer,
+        f'required-version = "=={RUFF_VERSION}"',
+        'required-version = "==0.1.0"',
+    )
     source = consumer / "src/example.py"
     original = b"x=undefined_name\n"
     source.write_bytes(original)

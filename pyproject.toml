@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nox-py-standards"
-version = "0.4.3"
+version = "0.4.4"
 description = "Check and sync complete local copies of Noxala Python standards"
 readme = "README.md"
 license = "0BSD"
@@ -34,7 +34,7 @@ nox_python_standards = ["resources/*.json", "resources/*.md", "py.typed"]
 required-version = ">=0.13.6"
 
 [tool.nox-python-standards]
-sources = ["src", "test", "tools"]
+sources = ["src", "test", "tools", "docs/examples"]
 dependency-group = "dev"
 
 [tool.nox-python-standards.ruff]
@@ -97,7 +97,7 @@ known-third-party = []
 typeCheckingMode = "strict"
 reportMissingImports = "error"
 reportMissingTypeStubs = false
-include = ["src", "test", "tools"]
+include = ["src", "test", "tools", "docs/examples"]
 exclude = ["build", "dist", ".venv"]
 extraPaths = ["src"]
 pythonVersion = "3.14"

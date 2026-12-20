@@ -11,6 +11,9 @@ import tomlkit
 from nox_python_standards.cli import main
 from nox_python_standards.config import SNAPSHOT, Configuration
 from nox_python_standards.repository import StandardsError
+from nox_python_standards.versions import release_pins
+
+RUFF_VERSION = release_pins()["ruff"]
 
 
 def replace(root: Path, before: str, after: str) -> None:
@@ -69,8 +72,8 @@ def test_check_and_sync_are_stable_and_preserve_local_values(consumer: Path) -> 
             "ruff.lint.extend-safe-fixes",
         ),
         (
-            'required-version = "==0.15.14"',
-            'required-version = ">=0.15.14"',
+            f'required-version = "=={RUFF_VERSION}"',
+            f'required-version = ">={RUFF_VERSION}"',
             "ruff.required-version",
         ),
         ('"A", "B",', '"B", "A",', "ruff.lint.select"),
@@ -179,6 +182,33 @@ def _assert_blocked(
         assert diagnostic in capsys.readouterr().err
         assert not version_tools.exists()
         assert snapshot(consumer) == before
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "example"),
+    [
+        (
+            '"test/**/*.py"',
+            '"src/**/*.py"',
+            'per-file-ignores = { "test/**/*.py" = ["SLF001"] }',
+        ),
+        (
+            'root = "test"',
+            'root = "src"',
+            'executionEnvironments = [{ root = "test", reportPrivateUsage = "none" }]',
+        ),
+    ],
+)
+def test_private_access_diagnostics_show_supported_test_settings(
+    consumer: Path,
+    version_tools: Path,
+    capsys: pytest.CaptureFixture[str],
+    before: str,
+    after: str,
+    example: str,
+) -> None:
+    replace(consumer, before, after)
+    _assert_blocked(consumer, version_tools, capsys, example)
 
 
 @pytest.mark.parametrize(
@@ -418,7 +448,9 @@ def test_conventions_drift_is_checked_and_repaired(consumer: Path) -> None:
 
 def test_sync_does_not_approve_ruff_or_require_executables(consumer: Path) -> None:
     replace(
-        consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "v0.1.0"'
+        consumer,
+        f'authorized_version = "v{RUFF_VERSION}"',
+        'authorized_version = "v0.1.0"',
     )
     replace(consumer, "line-length = 88", "line-length = 90")
     Configuration.read(consumer).sync()
@@ -473,7 +505,9 @@ def test_repair_changes_only_drifted_values_and_preserves_modes(consumer: Path) 
     guide = consumer / SNAPSHOT
     (consumer / "uv.lock").write_bytes(b"# consumer-owned\r\nversion = 1\r\n")
     replace(
-        consumer, 'authorized_version = "v0.15.14"', 'authorized_version = "manual"'
+        consumer,
+        f'authorized_version = "v{RUFF_VERSION}"',
+        'authorized_version = "manual"',
     )
     replace(consumer, "line-length = 88", "line-length = 88  # team note")
     replace(consumer, 'select = ["A",', 'select = [\n    "A", # keep me\n')
