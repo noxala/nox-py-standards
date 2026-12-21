@@ -126,6 +126,71 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
     assert main([]) == 0
 
 
+# Heading IDs verified with pandoc 3.1.11.1 (pandoc -f gfm -t html).
+@pytest.mark.parametrize(
+    ("guide", "rendered", "broken"),
+    [
+        ("## Install _tools_\n", "install-tools", "install-_tools_"),
+        ("## [Sync][cmd]\n\n[cmd]: commands.md\n", "sync", "synccmd"),
+        ("## Setup & usage\n", "setup--usage", "setup-usage"),
+    ],
+)
+@pytest.mark.parametrize("valid", [True, False], ids=["working", "broken"])
+def test_heading_fragments_match_rendered_routes(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    guide: str,
+    rendered: str,
+    broken: str,
+    valid: bool,
+) -> None:
+    target = f"docs/GUIDE.md#{rendered if valid else broken}"
+    _write(docs_consumer, "docs/GUIDE.md", guide)
+    _write(docs_consumer, "docs/commands.md", "# Commands\n")
+    _write(docs_consumer, "AGENTS.md", f"# Guide\n[Read]({target})\n")
+    _write(
+        docs_consumer,
+        "README.md",
+        "# Package\n\n"
+        "## Catalog\n\nDocument | Status\n--- | ---\n"
+        f"[Guide]({target}) | Current\n\n"
+        "## Tasks\n\nTask | Read\n--- | ---\n"
+        f"Setup | [Guide]({target})\n",
+    )
+    with (docs_consumer / "pyproject.toml").open("a") as stream:
+        stream.write(
+            f'''
+[[tool.nox-python-standards.docs.navigation]]
+path = "AGENTS.md"
+targets = ["{target}"]
+
+[[tool.nox-python-standards.docs.catalogs]]
+path = "README.md"
+include = ["docs/GUIDE.md"]
+
+[[tool.nox-python-standards.docs.catalogs.tables]]
+section = "Catalog"
+columns = ["Document", "Status"]
+document-column = "Document"
+
+[[tool.nox-python-standards.docs.routers]]
+path = "README.md"
+section = "Tasks"
+columns = ["Task", "Read"]
+link-columns = ["Read"]
+'''
+        )
+    before = _snapshot(docs_consumer)
+    assert main([]) == (0 if valid else 1)
+    if not valid:
+        error = capsys.readouterr().err
+        assert f"AGENTS.md has missing heading fragment: {target}" in error
+        assert f"AGENTS.md requires a navigation link to {target}" in error
+        assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+        assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
 @pytest.mark.parametrize(
     ("link", "path"),
     [
