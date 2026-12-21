@@ -24,7 +24,7 @@ jobs:
   release:
     needs: version
     if: needs.version.outputs.tag != ''
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
