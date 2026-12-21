@@ -74,6 +74,24 @@ def files(root: Path) -> list[Path]:
     return sorted(_inventory_paths(output))
 
 
+def check_directory_names(root: Path) -> None:
+    offenders = {
+        directory
+        for path in files(root)
+        for directory in path.parents
+        if directory.name != directory.name.strip()
+    }
+    if root.name != root.name.strip():
+        offenders.add(root)
+    if offenders:
+        raise StandardsError(
+            "\n".join(
+                f"Directory {path.as_posix()!r} has leading or trailing whitespace."
+                for path in sorted(offenders)
+            )
+        )
+
+
 def _spelling_key(name: str) -> str:
     return unicodedata.normalize("NFC", name.casefold())
 

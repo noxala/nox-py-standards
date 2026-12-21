@@ -54,13 +54,80 @@ def test_commands_use_exact_worktree(
     options = ["--root", str(target)] if explicit else []
     for command, args in (
         ("nox-py-standards", ["sync"]),
-        ("nox-py-standards", ["check"]),
         ("nox-docs-check", []),
     ):
         subprocess.run([command, *options, *args], cwd=cwd, check=True)
         assert _tree(sibling) == original
     assert (target / "pyproject.toml").read_text() == config
     assert (target / SNAPSHOT).read_bytes() == (consumer / SNAPSHOT).read_bytes()
+
+    synced = _tree(target)
+    result = subprocess.run(
+        ["nox-py-standards", *options, "check"],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1
+    assert (
+        f"Directory {target.resolve().as_posix()!r} has leading or trailing whitespace."
+        in result.stderr
+    )
+    assert _tree(target) == synced
+    assert _tree(sibling) == original
+    assert not version_tools.exists()
+
+
+def test_check_reports_each_directory_with_whitespace(
+    consumer: Path, version_tools: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tracked = "src/ tracked"
+    for name in (tracked, "guides /chapter\t", "notes\u00a0"):
+        directory = consumer / name
+        directory.mkdir(parents=True)
+        (directory / "first.txt").touch()
+        (directory / "second.txt").touch()
+    subprocess.run(["git", "add", "--", tracked], cwd=consumer, check=True)
+
+    original = _tree(consumer)
+    assert main(["check"]) == 1
+    error = capsys.readouterr().err
+    for name in (tracked, "guides ", "guides /chapter\t", "notes\u00a0"):
+        diagnostic = f"Directory {name!r} has leading or trailing whitespace."
+        assert error.count(diagnostic) == 1
+    assert _tree(consumer) == original
+    assert not version_tools.exists()
+
+
+def test_directory_check_accepts_conventional_names_and_scopes_inventory(
+    consumer: Path, version_tools: Path
+) -> None:
+    root = consumer / " parent " / "checkout"
+    subprocess.run(["git", "init", "--quiet", root], check=True)
+    for relative in (Path("pyproject.toml"), Path("src/example.py"), SNAPSHOT):
+        destination = root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((consumer / relative).read_bytes())
+    (root / ".gitignore").write_text("/scratch/\n")
+    for name in (
+        ".github",
+        "_static",
+        "__tests__",
+        "src_",
+        "src.",
+        "src-",
+        "test data",
+        "données",
+        "scratch/ ignored ",
+        "vendor/ vendored ",
+    ):
+        directory = root / name
+        directory.mkdir(parents=True)
+        (directory / " file ").touch()
+
+    original = _tree(root)
+    assert main(["--root", str(root), "check"]) == 0
+    assert _tree(root) == original
     assert version_tools.exists()
 
 

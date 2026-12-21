@@ -15,6 +15,7 @@ from tomlkit.items import AoT, Array, InlineTable, String
 
 from nox_python_standards.repository import (
     StandardsError,
+    check_directory_names,
     regular_file_mode,
     replace_files,
     require_regular,
@@ -286,6 +287,7 @@ class Configuration:
                 )
 
     def check(self) -> None:
+        check_directory_names(self.root)
         problems = shared_diagnostics(self.tool)
         path = self.root / SNAPSHOT
         if (
