@@ -16,6 +16,7 @@ from tomlkit.items import AoT, Array, InlineTable, String
 from nox_python_standards.repository import (
     StandardsError,
     check_directory_names,
+    files,
     regular_file_mode,
     replace_files,
     require_regular,
@@ -209,11 +210,14 @@ def _source_path(root: Path, source: str) -> Path:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Configuration:
+    """Settings and the Git inventory read for one worktree command."""
+
     root: Path
     text: str
     data: dict[str, object]
     tool: dict[str, object]
     sources: tuple[Path, ...]
+    inventory: tuple[Path, ...]
     dependency_group: str
 
     @classmethod
@@ -250,6 +254,7 @@ class Configuration:
             data=data,
             tool=tool,
             sources=sources,
+            inventory=tuple(files(root)),
             dependency_group=group,
         )
         result.check_discovery()
@@ -260,7 +265,10 @@ class Configuration:
             if (self.root / name).exists() or (self.root / name).is_symlink():
                 raise StandardsError(f"Conflicting native configuration: {name}")
         python_files = scoped_files(
-            self.root, self.sources, suffixes=(".py", ".pyi", ".ipynb")
+            self.root,
+            self.sources,
+            inventory=self.inventory,
+            suffixes=(".py", ".pyi", ".ipynb"),
         )
         # Check ancestors too: an ignored config can still shadow a tracked source.
         directories = {parent for path in python_files for parent in path.parents}
@@ -287,7 +295,7 @@ class Configuration:
                 )
 
     def check(self) -> None:
-        check_directory_names(self.root)
+        check_directory_names(self.root, self.inventory)
         problems = shared_diagnostics(self.tool)
         path = self.root / SNAPSHOT
         if (

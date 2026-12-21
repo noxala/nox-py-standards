@@ -74,10 +74,10 @@ def files(root: Path) -> list[Path]:
     return sorted(_inventory_paths(output))
 
 
-def check_directory_names(root: Path) -> None:
+def check_directory_names(root: Path, inventory: tuple[Path, ...]) -> None:
     offenders = {
         directory
-        for path in files(root)
+        for path in inventory
         for directory in path.parents
         if directory.name != directory.name.strip()
     }
@@ -128,7 +128,11 @@ def _check_variant(
 
 
 def _check_source_spellings(
-    root: Path, sources: tuple[Path, ...], inventory: list[Path], *, ignore_case: bool
+    root: Path,
+    sources: tuple[Path, ...],
+    inventory: tuple[Path, ...],
+    *,
+    ignore_case: bool,
 ) -> None:
     # Index only prefixes at configured depths. Many files may share one
     # directory, and many explicit sources may share the same depth.
@@ -151,7 +155,7 @@ def _check_source_spellings(
             )
 
 
-def _worktree_spellings(root: Path, inventory: list[Path]) -> set[Path]:
+def _worktree_spellings(root: Path, inventory: tuple[Path, ...]) -> set[Path]:
     # A rename below a declared directory can also be hidden by ignoreCase.
     # An exact-case listing can change ignore patterns, so only supplement
     # names already in the normal inventory.
@@ -172,16 +176,19 @@ def _worktree_spellings(root: Path, inventory: list[Path]) -> set[Path]:
 
 
 def scoped_files(
-    root: Path, sources: tuple[Path, ...], *, suffixes: tuple[str, ...]
+    root: Path,
+    sources: tuple[Path, ...],
+    *,
+    inventory: tuple[Path, ...],
+    suffixes: tuple[str, ...],
 ) -> list[Path]:
     """Explicit Git files are inputs even when directory discovery skips them."""
-    inventory = files(root)
     ignore_case = (
         git(root, "config", "--bool", "--default=false", "core.ignoreCase") == b"true\n"
     )
     _check_source_spellings(root, sources, inventory, ignore_case=ignore_case)
     if ignore_case:
-        inventory.extend(sorted(_worktree_spellings(root, inventory)))
+        inventory += tuple(sorted(_worktree_spellings(root, inventory)))
     declared = set(sources)
     return [
         path

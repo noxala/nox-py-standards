@@ -10,6 +10,7 @@ import sys
 import pytest
 from test_config import replace
 
+from nox_python_standards import repository
 from nox_python_standards.cli import main
 from nox_python_standards.config import SNAPSHOT, Configuration
 from nox_python_standards.repository import files, project_root
@@ -97,6 +98,40 @@ def test_check_reports_each_directory_with_whitespace(
         assert error.count(diagnostic) == 1
     assert _tree(consumer) == original
     assert not version_tools.exists()
+
+
+@pytest.mark.parametrize("ignore_case", ["false", "true"])
+def test_check_scans_git_inventory_once_per_invocation(
+    consumer: Path,
+    version_tools: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ignore_case: str,
+) -> None:
+    subprocess.run(
+        ["git", "config", "core.ignoreCase", ignore_case], cwd=consumer, check=True
+    )
+    git = repository.git
+    full_scans = 0
+
+    def count_inventory_scans(root: Path, *arguments: str) -> bytes:
+        nonlocal full_scans
+        if {"ls-files", "--cached", "--others"} <= set(arguments):
+            full_scans += 1
+        return git(root, *arguments)
+
+    monkeypatch.setattr(repository, "git", count_inventory_scans)
+    assert main(["check"]) == 0
+    assert full_scans == 1
+    assert version_tools.exists()
+
+    directory = consumer / "docs "
+    directory.mkdir()
+    (directory / "guide.md").touch()
+    assert main(["check"]) == 1
+    assert full_scans == 2
+    diagnostic = "Directory 'docs ' has leading or trailing whitespace."
+    assert diagnostic in capsys.readouterr().err
 
 
 def test_directory_check_accepts_conventional_names_and_scopes_inventory(
