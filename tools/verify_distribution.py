@@ -66,8 +66,9 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     readme.write_text("# Project\n[Catalog](docs/README.md)\n")
     agents.write_text("# Guide\n[Architecture](ARCHITECTURE.md)\n")
     guide = consumer / "ARCHITECTURE.md"
+    catalog_route = "docs/README.md#details--links"
     guide.write_text(
-        "# Architecture\n[Details][guide]\n\n[guide]: docs/README.md#details\n"
+        f"# Architecture\n[Details][guide]\n\n[guide]: {catalog_route}\n"
         "`[Example](absent.md)`\n"
         "## Task router\n| Task | Read | Implementation authority |\n"
         "| --- | --- | --- |\n| Example | [guide][] | `application/example.py` |\n"
@@ -84,7 +85,8 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     )
     catalog = consumer / "docs/README.md"
     catalog.write_text(
-        "# Catalog\n## Details\n| Document | Status | Read when | Authority |\n"
+        "# Catalog\n## Details & _links_\n"
+        "| Document | Status | Read when | Authority |\n"
         "| --- | --- | --- | --- |\n"
         "| [guide][] | Current | Implementation | `application/example.py` |\n"
         "\n[guide]: workflows/GUIDE.md#code-and-tests\n"
@@ -97,7 +99,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     with config.open("a") as stream:
         stream.write(
             "\n[[tool.nox-python-standards.docs.navigation]]\n"
-            'path = "ARCHITECTURE.md"\ntargets = ["docs/README.md#details"]\n'
+            f'path = "ARCHITECTURE.md"\ntargets = ["{catalog_route}"]\n'
         )
     before = snapshot(consumer)
     run([*cli, "--root", str(consumer)], cwd=consumer.parent, env=env)
@@ -112,6 +114,14 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
             raise RuntimeError(f"Failed documentation check modified {path}")
         path.write_bytes(before[path])
 
+    broken_route = "docs/README.md#details-links"
+    reject(
+        guide,
+        guide.read_text().replace(catalog_route, broken_route),
+        f"ARCHITECTURE.md has missing heading fragment: {broken_route}",
+        "ARCHITECTURE.md Task router row 1 column 'Read' "
+        "must contain a local Markdown document",
+    )
     reject(
         workflow,
         workflow.read_text().replace("Status: Current", "Status: TBD"),
@@ -139,7 +149,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     reject(
         guide,
         guide.read_text().replace("\n\n[guide]:", "\n[guide]:"),
-        "ARCHITECTURE.md requires a navigation link to docs/README.md#details",
+        f"ARCHITECTURE.md requires a navigation link to {catalog_route}",
         "ARCHITECTURE.md Task router row 1 column 'Read' "
         "must contain a local Markdown document",
     )

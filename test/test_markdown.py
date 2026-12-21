@@ -319,6 +319,37 @@ def test_heading_markers_require_whitespace_in_the_original_line() -> None:
     ) == {"details", "overview"}
 
 
+# Heading IDs verified with pandoc 3.1.11.1 (pandoc -f gfm -t html).
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ("## python_tools", "python_tools"),
+        ("## Install __python_tools__", "install-python_tools"),
+        ("## Run _with `_tool_`_", "run-with-_tool_"),
+        (r"## Install \_tools\_", "install-_tools_"),
+        ("## Use _[python_tools](tools.md)_", "use-python_tools"),
+        (
+            "## Use [_Sync_ `python_tools`][ref]\n\n[ref]: sync.md",
+            "use-sync-python_tools",
+        ),
+        ("## [Sync][cmd]\n\nNotes.\n[cmd]: commands.md", "synccmd"),
+        ("## Setup    &    usage", "setup--usage"),
+        ("## *_tools* usage_", "_tools-usage_"),
+        ("## İstanbul", "i\u0307stanbul"),
+    ],
+)
+def test_heading_anchors_keep_visible_text(heading: str, expected: str) -> None:
+    assert heading_anchors(heading) == {expected}
+
+
+def test_heading_anchors_disambiguate_after_removing_markup() -> None:
+    assert heading_anchors(
+        "## Details-1\n## Details\n## _Details_\n"
+        "```md\n## Hidden\n```\n<!--\n## Also hidden\n-->\n"
+        "## [Details][ref]\n\n[ref]: guide.md\n"
+    ) == {"details", "details-1", "details-2", "details-3"}
+
+
 def test_categorized_pipe_tables_retain_cell_contents() -> None:
     tables = markdown_tables("""\
 ## First

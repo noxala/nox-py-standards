@@ -84,10 +84,17 @@ Code examples and unused definitions cannot satisfy catalog coverage.
 If an older policy relied on a definition alone, add `[Guide][route]` or an inline
 link in the catalog or its cataloged subtree README.
 
-Heading anchors include duplicate suffixes such as `#details-1`. The checker splits
-paths and fragments before percent decoding, including in required navigation
-settings. `guide.md#details` points to a heading in `guide.md`. In
-`guide.md%23details`, the encoded hash is part of the filename. Percent escapes
+Heading anchors use the visible text of an ATX heading. For example,
+`## Setup & _usage_` renders as “Setup & usage” and a reader reaches it with
+`[Setup](guide.md#setup--usage)`. The spaces on either side of the ampersand
+produce two hyphens. A heading such as `## [Sync][command]` uses `#sync` when
+`[command]` resolves to a reference definition. Literal underscores in headings
+such as `## python_tools` stay in the fragment. Repeated anchors get unique
+suffixes such as `#details-1`.
+
+The checker splits paths and fragments before percent decoding, including in
+required navigation settings. `guide.md#details` points to a heading in `guide.md`.
+In `guide.md%23details`, the encoded hash is part of the filename. Percent escapes
 must encode UTF-8 without a NUL byte. External schemes, network URLs, and site-root
 URLs are skipped. Heading fragments are checked on Markdown targets.
 

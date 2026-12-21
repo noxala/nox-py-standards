@@ -5,6 +5,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 import re
+from string import punctuation
+from unicodedata import category
 from urllib.parse import unquote
 
 _REFERENCE_DEFINITION_RE = re.compile(r" {0,3}\[([^\[\]\r\n]+)\]:[ \t]*(.*)")
@@ -78,31 +80,37 @@ def _is_escaped(text: str, index: int) -> bool:
     return (index - start) % 2 == 1
 
 
-def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
-    rendered: list[str] = []
+def _inline_examples(text: str) -> Iterator[tuple[int, int, str]]:
     cursor = 0
     while (opening := _INLINE_EXAMPLE_RE.search(text, cursor)) is not None:
-        rendered.append(text[cursor : opening.start()])
-        is_comment = opening.group() == "<!--"
-        if is_comment:
-            closer = re.compile("-->")
+        marker = opening.group()
+        if marker == "<!--":
+            closer = _COMMENT_END_RE
         else:
-            closer = re.compile(rf"(?<!`)`{{{len(opening.group())}}}(?!`)")
+            closer = re.compile(rf"(?<!`)`{{{len(marker)}}}(?!`)")
         closing = closer.search(text, opening.end())
         if (
             _is_escaped(text, opening.start())
             or closing is None
             or _PARAGRAPH_BREAK_RE.search(text, opening.end(), closing.start())
         ):
-            rendered.append(opening.group())
             cursor = opening.end()
             continue
-        snippet = text[opening.start() : closing.end()]
+        yield opening.start(), closing.end(), marker
+        cursor = closing.end()
+
+
+def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
+    rendered: list[str] = []
+    cursor = 0
+    for start, end, marker in _inline_examples(text):
+        rendered.append(text[cursor:start])
+        snippet = text[start:end]
         if not keep_code:
             rendered.append(_blank(snippet))
-        elif not is_comment:
+        elif marker != "<!--":
             rendered.append(snippet)
-        cursor = closing.end()
+        cursor = end
     rendered.append(text[cursor:])
     return "".join(rendered)
 
@@ -233,6 +241,11 @@ class MarkdownLinks:
         return links
 
 
+def _reference_label(text: str, match: re.Match[str]) -> str:
+    group = 3 if match.group(3) else 1
+    return text[match.start(group) : match.end(group)]
+
+
 def _read_links(
     text: str, references: dict[str, _Destination]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
@@ -255,8 +268,7 @@ def _read_links(
                 continue
             link, error = _parse_link_destination(target)
         else:
-            group = 3 if match.group(3) else 1
-            label = text[match.start(group) : match.end(group)]
+            label = _reference_label(text, match)
             destination = references.get(_normalize_reference_label(label))
             if destination is None:
                 errors.append(f"undefined link reference: [{label}]")
@@ -277,30 +289,126 @@ def _read_links(
     return tuple(links), tuple(errors)
 
 
-def _heading_slug(value: str) -> str:
-    value = re.sub(r"[ \t]+#+[ \t]*$", "", value.strip())
-    value = re.sub(r"`([^`]*)`", r"\1", value)
-    value = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", value)
-    value = unescape(value)
-    slug_characters = [
-        character.casefold()
-        for character in value
-        if character.isalnum() or character in {" ", "\t", "-", "_"}
-    ]
-    return re.sub(r"\s+", "-", "".join(slug_characters).strip())
+def _heading_links(
+    text: str, references: dict[str, _Destination]
+) -> Iterator[tuple[int, int, str]]:
+    for match in _LINK_RE.finditer(_without_inline_examples(text)):
+        if _is_escaped(text, match.start()):
+            continue
+        if match.group(2) is None:
+            reference = references.get(
+                _normalize_reference_label(_reference_label(text, match))
+            )
+            if reference is None or reference[1] is not None:
+                continue
+        else:
+            try:
+                _link_target(text[match.start(2) : match.end(2)])
+            except ValueError:
+                continue
+        yield (
+            match.start(),
+            match.end(),
+            _heading_text(text[match.start(1) : match.end(1)], references),
+        )
+
+
+def _markdown_punctuation(character: str) -> bool:
+    return character in punctuation or category(character).startswith(("P", "S"))
+
+
+def _heading_emphasis(text: str) -> Iterator[tuple[int, int, str]]:
+    # Asterisks matter here because a closed span can contain an unmatched
+    # underscore. For example, *_word* tail_ retains both underscores.
+    openers: dict[str, list[tuple[int, int]]] = {"_": [], "*": []}
+    for run in re.finditer(r"_+|\*+", text):
+        start, end = run.span()
+        marker = text[start]
+        if _is_escaped(text, start):
+            start += 1
+        if start == end:
+            continue
+        before = text[start - 1] if start else " "
+        after = text[end : end + 1] or " "
+        before_punctuation = _markdown_punctuation(before)
+        after_punctuation = _markdown_punctuation(after)
+        opens = not after.isspace() and (
+            not after_punctuation or before.isspace() or before_punctuation
+        )
+        closes = not before.isspace() and (
+            not before_punctuation or after.isspace() or after_punctuation
+        )
+        may_open = opens and (marker == "*" or not closes or before_punctuation)
+        may_close = closes and (marker == "*" or not opens or after_punctuation)
+        same = openers[marker]
+        other = openers["*" if marker == "_" else "_"]
+        if may_close:
+            while start < end and same:
+                left, right = same.pop()
+                while other and other[-1][0] > left:
+                    other.pop()
+                used = min(end - start, right - left)
+                yield right - used, right, ""
+                yield start, start + used, ""
+                if right - used > left:
+                    same.append((left, right - used))
+                start += used
+        if start < end and may_open:
+            same.append((start, end))
+
+
+def _heading_text(text: str, references: dict[str, _Destination]) -> str:
+    replacements = list(_heading_links(text, references))
+    for start, end, marker in _inline_examples(text):
+        literal = (
+            "" if marker == "<!--" else text[start + len(marker) : end - len(marker)]
+        )
+        if literal.startswith(" ") and literal.endswith(" ") and literal.strip(" "):
+            literal = literal[1:-1]
+        replacements.append((start, end, literal))
+
+    # Protect literal text and link destinations while pairing emphasis.
+    # Punctuation preserves the delimiter boundaries around code and links.
+    syntax = list(text)
+    for start, end, _ in replacements:
+        syntax[start:end] = "!" * (end - start)
+    replacements.extend(_heading_emphasis("".join(syntax)))
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end, visible in sorted(replacements):
+        if start < cursor:
+            continue  # A link's label was rendered as a separate span.
+        parts.extend((unescape(text[cursor:start]), visible))
+        cursor = end
+    parts.append(unescape(text[cursor:]))
+    return "".join(parts)
+
+
+def _heading_slug(value: str, references: dict[str, _Destination]) -> str:
+    heading = re.sub(r"[ \t]+#+[ \t]*$", "", value.strip())
+    words = " ".join(_heading_text(heading, references).split())
+    slug = "".join(
+        character for character in words if character.isalnum() or character in " -_"
+    )
+    return slug.lower().replace(" ", "-")
 
 
 def heading_anchors(text: str) -> frozenset[str]:
+    lines, references = _read_references(list(_block_lines(text)))
     anchors: set[str] = set()
-    slug_counts: dict[str, int] = {}
-    for match in _ATX_HEADING_RE.finditer(_without_block_examples(text)):
-        content = _without_inline_examples(match.group(1), keep_code=True)
-        slug = _heading_slug(content)
-        if len(slug) == 0:
+    next_suffix: dict[str, int] = {}
+    for match in _ATX_HEADING_RE.finditer(_visible_source(lines)):
+        base = _heading_slug(match.group(1), references)
+        if not base:
             continue
-        count = slug_counts.get(slug, 0)
-        slug_counts[slug] = count + 1
-        anchors.add(slug if count == 0 else f"{slug}-{count}")
+        suffix = next_suffix.get(base, 0)
+        slug = f"{base}-{suffix}" if suffix else base
+        while slug in anchors:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+        next_suffix[base] = suffix + 1
+        anchors.add(slug)
     return frozenset(anchors)
 
 
