@@ -25,7 +25,7 @@ requires-python = ">=3.14,<3.15"
 
 [dependency-groups]
 dev = [
-    "nox-py-standards==0.4.4",
+    "nox-py-standards==0.4.5",
     "ruff==0.15.14",
     "pyright==1.1.411",
 ]
@@ -172,7 +172,7 @@ Complete [compact](docs/examples/compact.toml) and
 [progressive-disclosure](docs/examples/progressive.toml) policy examples are tested
 in CI; adapt them explicitly to the consuming repository.
 
-## Upgrading to 0.4.4
+## Upgrading to 0.4.5
 
 This release keeps the Ruff and Pyright pins and the manual approval unchanged.
 Review the [adoption diff](#install-and-adopt) and run the native checks in each
