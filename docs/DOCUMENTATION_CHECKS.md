@@ -63,9 +63,10 @@ resolve both the paragraph link and any references in table cells.
 
 Labels may span lines within a paragraph, including inside a list item or
 blockquote, and contain inline code. Reference labels ignore case and normalize
-whitespace. A table link stays within its cell, including in tables inside lists
-or blockquotes. Navigation uses the columns declared by the header. Configured
-catalog and router rules check each row's full width.
+whitespace. A label can use escaped brackets, as in `[Sync][cmd\[1\]]` with
+`[cmd\[1\]]: commands.md`. A table link stays within its cell, including in tables
+inside lists or blockquotes. Navigation uses the columns declared by the header.
+Configured catalog and router rules check each row's full width.
 For an inline link, whitespace around the destination and before its closing
 parenthesis may include line breaks within the same paragraph. The first valid
 reference definition wins. An unused definition contributes no route and its
@@ -84,16 +85,33 @@ Code examples and unused definitions cannot satisfy catalog coverage.
 If an older policy relied on a definition alone, add `[Guide][route]` or an inline
 link in the catalog or its cataloged subtree README.
 
-Heading anchors include duplicate suffixes such as `#details-1`. The checker splits
-paths and fragments before percent decoding, including in required navigation
-settings. `guide.md#details` points to a heading in `guide.md`. In
-`guide.md%23details`, the encoded hash is part of the filename. Percent escapes
+Heading anchors use the visible text of an ATX heading. For example,
+`## Setup & _usage_` renders as “Setup & usage” and a reader reaches it with
+`[Setup](guide.md#setup--usage)`. The spaces on either side of the ampersand
+produce two hyphens. A heading such as `## [Sync][command]` uses `#sync` when
+`[command]` resolves to a reference definition. Literal underscores in headings
+such as `## python_tools` stay in the fragment. Repeated anchors get unique
+suffixes such as `#details-1`.
+
+Escaped brackets are literal text. For example, `## \[CLI\][Sync](cmd.md)` uses
+`#clisync`. Spaces inside code spans stay distinct, so `` ## Run `one  two` ``
+uses `#run-one--two`. Spaces on either side of an inline comment also remain
+separate. Literal underscores in angle-bracket autolinks remain part of the
+heading text.
+
+Link destinations accept backslash escapes for ASCII punctuation. For example,
+`[Read](guide\[1\].md)` links to `guide[1].md`. The checker resolves these
+escapes before separating the path, query, and fragment. A `\#` still starts
+a fragment, so use `guide%23details.md` to link to a filename containing a hash.
+Markdown escapes apply only to links in documents. TOML navigation targets use
+TOML syntax. Paths and fragments are split before percent decoding. Percent escapes
 must encode UTF-8 without a NUL byte. External schemes, network URLs, and site-root
-URLs are skipped. Heading fragments are checked on Markdown targets.
+URLs are skipped. Brackets and parentheses inside external angle-bracket
+autolinks are part of the URL. Heading fragments are checked on Markdown targets.
 
 Use top-level single-line reference definitions, fenced examples, ATX headings,
 and explicit Markdown links for guidance routes. Shortcut references (`[route]`),
-nested bracket labels, parentheses inside bare local destinations,
+nested bracket labels, unescaped parentheses inside bare local destinations,
 multiline definitions, definitions in lists or block quotes, indented code blocks,
 and HTML navigation are outside the supported subset.
 

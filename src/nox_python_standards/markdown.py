@@ -5,6 +5,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 import re
+from string import punctuation
+from unicodedata import category
 from urllib.parse import unquote
 
 _REFERENCE_DEFINITION_RE = re.compile(r" {0,3}\[([^\[\]\r\n]+)\]:[ \t]*(.*)")
@@ -20,6 +22,7 @@ _INLINE_DESTINATION = (
 _LINK_RE = re.compile(
     rf"\[([^\[\]]*)\](?:\(({_INLINE_DESTINATION}|[^)\r\n]*)\)|\[([^\[\]]*)\])"
 )
+_MARKDOWN_ESCAPE_RE = re.compile(rf"\\([{re.escape(punctuation)}])")
 _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _BLOCK_BOUNDARY_RE = re.compile(
     r" {0,3}(?:#{1,6}(?:[ \t].*)?|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"
@@ -31,6 +34,15 @@ _FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _COMMENT_START_RE = re.compile(r" {0,3}<!--")
 _COMMENT_END_RE = re.compile("-->")
 _INLINE_EXAMPLE_RE = re.compile(r"`+|<!--")
+_AUTOLINK_DOMAIN_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_AUTOLINK_URI = r"[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*"
+_AUTOLINK_EMAIL = (
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    rf"{_AUTOLINK_DOMAIN_LABEL}(?:\.{_AUTOLINK_DOMAIN_LABEL})*"
+)
+_INLINE_LITERAL_RE = re.compile(
+    rf"{_INLINE_EXAMPLE_RE.pattern}|<(?:{_AUTOLINK_URI}|{_AUTOLINK_EMAIL})>"
+)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t\r]*\n")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 _ATX_HEADING_RE = re.compile(
@@ -78,51 +90,84 @@ def _is_escaped(text: str, index: int) -> bool:
     return (index - start) % 2 == 1
 
 
-def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
-    rendered: list[str] = []
+def _inline_spans(
+    text: str, openings: re.Pattern[str] = _INLINE_EXAMPLE_RE
+) -> Iterator[tuple[int, int, str]]:
     cursor = 0
-    while (opening := _INLINE_EXAMPLE_RE.search(text, cursor)) is not None:
-        rendered.append(text[cursor : opening.start()])
-        is_comment = opening.group() == "<!--"
-        if is_comment:
-            closer = re.compile("-->")
-        else:
-            closer = re.compile(rf"(?<!`)`{{{len(opening.group())}}}(?!`)")
-        closing = closer.search(text, opening.end())
-        if (
-            _is_escaped(text, opening.start())
-            or closing is None
-            or _PARAGRAPH_BREAK_RE.search(text, opening.end(), closing.start())
-        ):
-            rendered.append(opening.group())
+    while (opening := openings.search(text, cursor)) is not None:
+        marker = opening.group()
+        autolink = marker.startswith("<") and marker != "<!--"
+        if _is_escaped(text, opening.start()):
+            cursor = opening.start() + 1 if autolink else opening.end()
+            continue
+        if autolink:
+            yield opening.start(), opening.end(), "<"
             cursor = opening.end()
             continue
-        snippet = text[opening.start() : closing.end()]
-        if not keep_code:
-            rendered.append(_blank(snippet))
-        elif not is_comment:
-            rendered.append(snippet)
+        if marker == "<!--":
+            closer = _COMMENT_END_RE
+        else:
+            closer = re.compile(rf"(?<!`)`{{{len(marker)}}}(?!`)")
+        closing = closer.search(text, opening.end())
+        if closing is None or _PARAGRAPH_BREAK_RE.search(
+            text, opening.end(), closing.start()
+        ):
+            cursor = opening.end()
+            continue
+        yield opening.start(), closing.end(), marker
         cursor = closing.end()
+
+
+def _without_inline_examples(
+    text: str,
+    *,
+    keep_code: bool = False,
+    openings: re.Pattern[str] = _INLINE_EXAMPLE_RE,
+) -> str:
+    rendered: list[str] = []
+    cursor = 0
+    for start, end, marker in _inline_spans(text, openings):
+        rendered.append(text[cursor:start])
+        snippet = text[start:end]
+        if marker == "<":
+            # Keep the angle destination shape when this URL is a link target.
+            rendered.append("<" + "." * (end - start - 2) + ">")
+        elif not keep_code:
+            rendered.append(_blank(snippet))
+        elif marker != "<!--":
+            rendered.append(snippet)
+        cursor = end
     rendered.append(text[cursor:])
     return "".join(rendered)
+
+
+def _mask_escaped_punctuation(text: str) -> str:
+    """Hide escaped delimiters without moving label or destination offsets."""
+    return _MARKDOWN_ESCAPE_RE.sub("..", text)
+
+
+def _unescape_punctuation(text: str) -> str:
+    return _MARKDOWN_ESCAPE_RE.sub(r"\1", text)
 
 
 def _normalize_reference_label(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
-def _link_target(raw_destination: str) -> str:
+def _link_target(raw_destination: str) -> tuple[str, bool]:
     value = raw_destination.strip()
     if not value:
         raise ValueError("empty link destination")
 
+    syntax = _mask_escaped_punctuation(value)
+    bare_delimiters = False
     if value.startswith("<"):
-        end = value.find(">")
+        end = syntax.find(">")
         if end < 0:
             raise ValueError(f"unterminated angle-bracket link destination: {value}")
         target = value[1:end]
         title = value[end + 1 :]
-        if "<" in target or "\n" in target:
+        if "<" in syntax[1:end] or "\n" in target:
             raise ValueError(f"invalid angle-bracket link destination: {target!r}")
         if title and not title[0].isspace():
             raise ValueError(f"link title must follow whitespace: {title!r}")
@@ -130,18 +175,14 @@ def _link_target(raw_destination: str) -> str:
         parts = value.split(maxsplit=1)
         target = parts[0]
         title = parts[1] if len(parts) > 1 else ""
-        if (
-            any(character in target for character in "<>()")
-            and not target.startswith("/")
-            and _EXTERNAL_SCHEME_RE.match(target) is None
-        ):
-            raise ValueError(f"invalid link destination: {target!r}")
+        target_syntax = syntax[: len(target)]
+        bare_delimiters = any(character in target_syntax for character in "<>()")
 
     if not target:
         raise ValueError("empty link destination")
     if title and _LINK_TITLE_RE.fullmatch(title.strip()) is None:
         raise ValueError(f"invalid link title: {title.strip()!r}")
-    return target
+    return target, bare_delimiters
 
 
 def decode_link_component(value: str) -> str:
@@ -154,28 +195,34 @@ def decode_link_component(value: str) -> str:
     return decoded
 
 
-def _parse_link_destination(target: str) -> _Destination:
+def _parse_link_destination(raw_destination: str) -> _Destination:
+    raw_target, bare_delimiters = _link_target(raw_destination)
+    target = _unescape_punctuation(raw_target)
+    # Resolve Markdown escapes before interpreting URL separators. Decode
+    # percent escapes only after splitting, so %23 can name a file with a hash.
     if target.startswith("/") or _EXTERNAL_SCHEME_RE.match(target):
         return None, None
+    if bare_delimiters:
+        raise ValueError(f"invalid link destination: {raw_target!r}")
 
     path_and_query, separator, fragment = target.partition("#")
     path_text = path_and_query.split("?", maxsplit=1)[0]
     if not path_text and not separator:
-        return None, f"invalid local link destination: {target}"
+        return None, f"invalid local link destination: {raw_target}"
     try:
         path_text = decode_link_component(path_text)
         decoded_fragment = decode_link_component(fragment) if separator else None
     except ValueError as exc:
-        return None, f"invalid local link destination {target!r}: {exc}"
+        return None, f"invalid local link destination {raw_target!r}: {exc}"
     if path_text.startswith("/"):
         return (
             None,
-            f"invalid local link destination {target!r}: expected a relative path",
+            f"invalid local link destination {raw_target!r}: expected a relative path",
         )
 
     return (
         LocalLink(
-            destination=target,
+            destination=raw_target,
             path_text=path_text,
             fragment=decoded_fragment,
         ),
@@ -193,16 +240,18 @@ def _read_references(
     for line in lines:
         body = line.body or ""
         if at_block_start and not line.nested:
-            match = _REFERENCE_DEFINITION_RE.fullmatch(body)
+            match = _REFERENCE_DEFINITION_RE.fullmatch(_mask_escaped_punctuation(body))
             if match is not None:
-                label = _normalize_reference_label(match.group(1))
+                label = _normalize_reference_label(body[match.start(1) : match.end(1)])
                 if label:
                     try:
-                        target = _link_target(match.group(2))
+                        destination = _parse_link_destination(
+                            body[match.start(2) : match.end(2)]
+                        )
                     except ValueError as exc:
                         malformed.setdefault(label, (None, str(exc)))
                     else:
-                        references.setdefault(label, _parse_link_destination(target))
+                        references.setdefault(label, destination)
                         rendered.append(replace(line, body=None))
                         continue
         rendered.append(line)
@@ -233,30 +282,35 @@ class MarkdownLinks:
         return links
 
 
+def _reference_label(text: str, match: re.Match[str]) -> str:
+    group = 3 if match.group(3) else 1
+    return text[match.start(group) : match.end(group)]
+
+
+def _link_matches(visible: str) -> Iterator[re.Match[str]]:
+    return _LINK_RE.finditer(_mask_escaped_punctuation(visible))
+
+
 def _read_links(
     text: str, references: dict[str, _Destination]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
-    visible = _without_inline_examples(text)
+    visible = _without_inline_examples(text, openings=_INLINE_LITERAL_RE)
     links: list[LocalLink] = []
     errors: list[str] = []
 
-    for match in _LINK_RE.finditer(visible):
-        if _is_escaped(text, match.start()) or _PARAGRAPH_BREAK_RE.search(
-            text, match.start(), match.end()
-        ):
+    for match in _link_matches(visible):
+        if _PARAGRAPH_BREAK_RE.search(text, match.start(), match.end()):
             continue
         prefix = ""
         if match.group(2) is not None:
             raw_destination = text[match.start(2) : match.end(2)]
             try:
-                target = _link_target(raw_destination)
+                link, error = _parse_link_destination(raw_destination)
             except ValueError as exc:
                 errors.append(str(exc))
                 continue
-            link, error = _parse_link_destination(target)
         else:
-            group = 3 if match.group(3) else 1
-            label = text[match.start(group) : match.end(group)]
+            label = _reference_label(text, match)
             destination = references.get(_normalize_reference_label(label))
             if destination is None:
                 errors.append(f"undefined link reference: [{label}]")
@@ -277,30 +331,176 @@ def _read_links(
     return tuple(links), tuple(errors)
 
 
-def _heading_slug(value: str) -> str:
-    value = re.sub(r"[ \t]+#+[ \t]*$", "", value.strip())
-    value = re.sub(r"`([^`]*)`", r"\1", value)
-    value = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", value)
-    value = unescape(value)
-    slug_characters = [
-        character.casefold()
-        for character in value
-        if character.isalnum() or character in {" ", "\t", "-", "_"}
-    ]
-    return re.sub(r"\s+", "-", "".join(slug_characters).strip())
+def _heading_links(
+    text: str, syntax: str, references: dict[str, _Destination]
+) -> Iterator[tuple[int, int, str]]:
+    for match in _link_matches(syntax):
+        if match.group(2) is None:
+            reference = references.get(
+                _normalize_reference_label(_reference_label(text, match))
+            )
+            if reference is None or reference[1] is not None:
+                continue
+        else:
+            try:
+                _parse_link_destination(text[match.start(2) : match.end(2)])
+            except ValueError:
+                continue
+        yield (
+            match.start(),
+            match.end(),
+            _heading_text(text[match.start(1) : match.end(1)], references),
+        )
+
+
+def _markdown_punctuation(character: str) -> bool:
+    return character in punctuation or category(character).startswith(("P", "S"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _EmphasisOpener:
+    start: int
+    end: int
+    length: int
+    can_close: bool
+
+
+def _matching_emphasis_opener(
+    openers: list[_EmphasisOpener],
+    *,
+    closer_length: int,
+    closer_can_open: bool,
+    after: int,
+) -> int | None:
+    for index in range(len(openers) - 1, -1, -1):
+        opener = openers[index]
+        if opener.start <= after:
+            break
+        # GFM tests the original run lengths, including any markers already used.
+        if (
+            (opener.can_close or closer_can_open)
+            and (opener.length + closer_length) % 3 == 0
+            and closer_length % 3 != 0
+        ):
+            continue
+        return index
+    return None
+
+
+def _heading_emphasis(text: str) -> Iterator[tuple[int, int, str]]:
+    # Asterisks matter here because a closed span can contain an unmatched
+    # underscore. For example, *_word* tail_ retains both underscores.
+    openers: dict[str, list[_EmphasisOpener]] = {"_": [], "*": []}
+    rejected_through: dict[tuple[str, bool, int], int] = {}
+    for run in re.finditer(r"_+|\*+", text):
+        start, end = run.span()
+        marker = text[start]
+        if _is_escaped(text, start):
+            start += 1
+        if start == end:
+            continue
+        before = text[start - 1] if start else " "
+        after = text[end : end + 1] or " "
+        before_punctuation = _markdown_punctuation(before)
+        after_punctuation = _markdown_punctuation(after)
+        opens = not after.isspace() and (
+            not after_punctuation or before.isspace() or before_punctuation
+        )
+        closes = not before.isspace() and (
+            not before_punctuation or after.isspace() or after_punctuation
+        )
+        may_open = opens and (marker == "*" or not closes or before_punctuation)
+        may_close = closes and (marker == "*" or not opens or after_punctuation)
+        length = end - start
+        same = openers[marker]
+        other = openers["*" if marker == "_" else "_"]
+        if may_close:
+            key = (marker, may_open, length % 3)
+            after_rejected = rejected_through.get(key, -1)
+            while start < end and same:
+                index = _matching_emphasis_opener(
+                    same,
+                    closer_length=length,
+                    closer_can_open=may_open,
+                    after=after_rejected,
+                )
+                if index is None:
+                    # A later closer with the same flanking and remainder cannot
+                    # pair with these earlier runs either.
+                    rejected_through[key] = max(after_rejected, same[-1].start)
+                    break
+                opener = same[index]
+                del same[index:]
+                while other and other[-1].start > opener.start:
+                    other.pop()
+                used = min(end - start, opener.end - opener.start)
+                yield opener.end - used, opener.end, ""
+                yield start, start + used, ""
+                if opener.end - used > opener.start:
+                    same.append(replace(opener, end=opener.end - used))
+                start += used
+        if start < end and may_open:
+            same.append(
+                _EmphasisOpener(
+                    start=start, end=end, length=length, can_close=may_close
+                )
+            )
+
+
+def _heading_text(text: str, references: dict[str, _Destination]) -> str:
+    replacements: list[tuple[int, int, str]] = []
+    # Punctuation keeps delimiter boundaries around code, autolinks and comments.
+    syntax = list(text)
+    for start, end, marker in _inline_spans(text, _INLINE_LITERAL_RE):
+        literal = (
+            "" if marker == "<!--" else text[start + len(marker) : end - len(marker)]
+        )
+        if literal.startswith(" ") and literal.endswith(" ") and literal.strip(" "):
+            literal = literal[1:-1]
+        replacements.append((start, end, literal))
+        syntax[start:end] = "!" * (end - start)
+    for start, end, label in _heading_links(text, "".join(syntax), references):
+        replacements.append((start, end, label))
+        syntax[start:end] = "!" * (end - start)
+    replacements.extend(_heading_emphasis("".join(syntax)))
+
+    # Normalize each plain text span before joining. Code keeps its spaces and
+    # a hidden comment can leave a space on each side in the visible heading.
+    parts: list[str] = []
+    cursor = 0
+    for start, end, visible in sorted(replacements):
+        if start < cursor:
+            continue  # A link's label was rendered as a separate span.
+        parts.extend((re.sub(r"\s+", " ", unescape(text[cursor:start])), visible))
+        cursor = end
+    parts.append(re.sub(r"\s+", " ", unescape(text[cursor:])))
+    return "".join(parts)
+
+
+def _heading_slug(value: str, references: dict[str, _Destination]) -> str:
+    heading = re.sub(r"[ \t]+#+[ \t]*$", "", value.strip())
+    words = _heading_text(heading, references).strip()
+    slug = "".join(
+        character for character in words if character.isalnum() or character in " -_"
+    )
+    return slug.lower().replace(" ", "-")
 
 
 def heading_anchors(text: str) -> frozenset[str]:
+    lines, references = _read_references(list(_block_lines(text)))
     anchors: set[str] = set()
-    slug_counts: dict[str, int] = {}
-    for match in _ATX_HEADING_RE.finditer(_without_block_examples(text)):
-        content = _without_inline_examples(match.group(1), keep_code=True)
-        slug = _heading_slug(content)
-        if len(slug) == 0:
+    next_suffix: dict[str, int] = {}
+    for match in _ATX_HEADING_RE.finditer(_visible_source(lines)):
+        base = _heading_slug(match.group(1), references)
+        if not base:
             continue
-        count = slug_counts.get(slug, 0)
-        slug_counts[slug] = count + 1
-        anchors.add(slug if count == 0 else f"{slug}-{count}")
+        suffix = next_suffix.get(base, 0)
+        slug = f"{base}-{suffix}" if suffix else base
+        while slug in anchors:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+        next_suffix[base] = suffix + 1
+        anchors.add(slug)
     return frozenset(anchors)
 
 

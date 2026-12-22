@@ -45,6 +45,72 @@ def test_rendered_links_resolve_destinations(usage: str) -> None:
     assert links[0].fragment == "details"
 
 
+@pytest.mark.parametrize("reference", [False, True], ids=["inline", "reference"])
+@pytest.mark.parametrize("angle", [False, True], ids=["bare", "angle"])
+@pytest.mark.parametrize(
+    ("destination", "path", "fragment"),
+    [
+        ("guide[1].md", "guide[1].md", None),
+        (r"guide\[1].md", "guide[1].md", None),
+        (r"guide\[1\].md", "guide[1].md", None),
+        ("guide%5B1%5D.md", "guide[1].md", None),
+        (r"my\_guide.md", "my_guide.md", None),
+        (r"guide\(draft\).md", "guide(draft).md", None),
+        (r"guide\<draft\>.md", "guide<draft>.md", None),
+        (r"guide\\_notes.md", r"guide\_notes.md", None),
+        (r"guide\q.md", r"guide\q.md", None),
+        (r"guide\é.md", r"guide\é.md", None),
+        ("guide%5C_notes.md", r"guide\_notes.md", None),
+        (r"guide\%23notes.md", "guide#notes.md", None),
+        ("guide%2523notes.md", "guide%23notes.md", None),
+        (r"guide.md\?mode=brief\#setup\_1", "guide.md", "setup_1"),
+    ],
+)
+def test_link_destinations_resolve_escapes_once(
+    destination: str, path: str, fragment: str | None, angle: bool, reference: bool
+) -> None:
+    target = f"<{destination}>" if angle else destination
+    invocation = (
+        f'[Read][route] [After](after.md)\n\n[route]: {target} "Title (note)"'
+        if reference
+        else f'[Read]({target} "Title (note)") [After](after.md)'
+    )
+    links, errors = markdown_links(invocation)
+    assert not errors
+    assert links == (
+        LocalLink(destination=destination, path_text=path, fragment=fragment),
+        LocalLink(destination="after.md", path_text="after.md", fragment=None),
+    )
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        r"https\://example.invalid/guide\[1\].md",
+        r"https\://example.invalid/guide_(draft)",
+        r"\/site/guide.md",
+    ],
+)
+def test_classification_uses_the_unescaped_destination(destination: str) -> None:
+    assert markdown_links(f"[Read]({destination})") == ((), ())
+    assert markdown_links(f"[Read][route]\n\n[route]: {destination}") == ((), ())
+
+
+def test_image_destinations_use_the_same_escapes() -> None:
+    destination = r"icons/guide\[1\].png"
+    assert markdown_links(f"![Guide]({destination})") == (
+        (
+            LocalLink(
+                destination=destination,
+                path_text="icons/guide[1].png",
+                is_image=True,
+                fragment=None,
+            ),
+        ),
+        (),
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -90,6 +156,43 @@ def test_collapsed_reference_preserves_inline_code_in_its_label() -> None:
     links, errors = markdown_links("[Read `code`][]\n\n[Read `code`]: guide.md\n")
     assert not errors
     assert [link.destination for link in links] == ["guide.md"]
+
+
+def test_escaped_reference_labels_keep_their_original_identity() -> None:
+    links, errors = markdown_links(
+        r"[Read][CMD\[1\]] and [cmd\[1\]][] and [Other][cmd..1..]"
+        "\n\n"
+        r'[cmd\[1\]]: guide.md#setup "Title [with brackets]"'
+        "\n[cmd..1..]: other.md\n"
+    )
+    assert not errors
+    assert [link.destination for link in links] == [
+        "guide.md#setup",
+        "guide.md#setup",
+        "other.md",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ("<https://example.invalid/?q=[Guide](missing.md)>", []),
+        ("<https://example.invalid/?q=[Guide][undefined]>[Next](next.md)", ["next.md"]),
+        (
+            '[Guide](<https://example.invalid/?q=[Guide](missing.md)> "Title (manual)")'
+            "[Next](next.md)",
+            ["next.md"],
+        ),
+        (r"\<https://example.invalid/?q=[Guide](guide.md)>", ["guide.md"]),
+    ],
+)
+def test_external_autolinks_do_not_contribute_local_links(
+    usage: str, expected: list[str]
+) -> None:
+    links, errors = markdown_links(usage)
+    assert not errors
+    assert [link.destination for link in links] == expected
+    assert all(not link.is_image for link in links)
 
 
 @pytest.mark.parametrize(
@@ -178,6 +281,20 @@ def test_unclosed_code_span_and_escaped_backtick_do_not_hide_links() -> None:
 
 def test_escaped_backslash_does_not_escape_a_link() -> None:
     links, errors = markdown_links(r"\\[Guide](guide.md)")
+    assert not errors
+    assert [link.destination for link in links] == ["guide.md"]
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        r"\[CLI\][Guide](guide.md)",
+        r"\[CLI\][Guide][route]",
+        r"[Guide \[CLI\]](guide.md)",
+    ],
+)
+def test_escaped_brackets_preserve_links(usage: str) -> None:
+    links, errors = markdown_links(usage + "\n\n[route]: guide.md")
     assert not errors
     assert [link.destination for link in links] == ["guide.md"]
 
@@ -317,6 +434,41 @@ def test_heading_markers_require_whitespace_in_the_original_line() -> None:
         "##<!-- TODO --> Details\n## De<!-- heading note -->tails\n"
         "## Overview <!-- heading note -->\n"
     ) == {"details", "overview"}
+
+
+# Heading IDs verified with pandoc 3.1.11.1 (pandoc -f gfm -t html).
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ("## python_tools", "python_tools"),
+        ("## Install __python_tools__", "install-python_tools"),
+        ("## Run _with `_tool_`_", "run-with-_tool_"),
+        (r"## Install \_tools\_", "install-_tools_"),
+        ("## Use _[python_tools](tools.md)_", "use-python_tools"),
+        (
+            "## Use [_Sync_ `python_tools`][ref]\n\n[ref]: sync.md",
+            "use-sync-python_tools",
+        ),
+        ("## [Sync][cmd]\n\nNotes.\n[cmd]: commands.md", "synccmd"),
+        ("## Setup    &    usage", "setup--usage"),
+        ("## *_tools* usage_", "_tools-usage_"),
+        ("## İstanbul", "i\u0307stanbul"),
+    ],
+)
+def test_heading_anchors_keep_visible_text(heading: str, expected: str) -> None:
+    assert heading_anchors(heading) == {expected}
+
+
+def test_heading_can_pair_runs_with_lengths_divisible_by_three() -> None:
+    assert heading_anchors("## Use ___`left`___`right`___") == {"use-leftright___"}
+
+
+def test_heading_anchors_disambiguate_after_removing_markup() -> None:
+    assert heading_anchors(
+        "## Details-1\n## Details\n## _Details_\n"
+        "```md\n## Hidden\n```\n<!--\n## Also hidden\n-->\n"
+        "## [Details][ref]\n\n[ref]: guide.md\n"
+    ) == {"details", "details-1", "details-2", "details-3"}
 
 
 def test_categorized_pipe_tables_retain_cell_contents() -> None:

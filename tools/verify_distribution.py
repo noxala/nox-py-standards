@@ -66,16 +66,22 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     readme.write_text("# Project\n[Catalog](docs/README.md)\n")
     agents.write_text("# Guide\n[Architecture](ARCHITECTURE.md)\n")
     guide = consumer / "ARCHITECTURE.md"
+    catalog_route = "docs/README.md#clidetails--module_name"
+    catalog_label = r"guide\[1\]"
     guide.write_text(
-        "# Architecture\n[Details][guide]\n\n[guide]: docs/README.md#details\n"
+        f"# Architecture\n[Details][{catalog_label}]\n\n"
+        f"[{catalog_label}]: {catalog_route}\n"
         "`[Example](absent.md)`\n"
         "## Task router\n| Task | Read | Implementation authority |\n"
-        "| --- | --- | --- |\n| Example | [guide][] | `application/example.py` |\n"
+        "| --- | --- | --- |\n"
+        f"| Example | [{catalog_label}][] | `application/example.py` |\n"
     )
     for path in ("application/example.py", "test/test_consumer.py"):
         (consumer / path).parent.mkdir()
         (consumer / path).write_text('raise RuntimeError("consumer imported")\n')
-    workflow = consumer / "docs/workflows/GUIDE.md"
+    workflow_path = "docs/workflows/GUIDE[1].md"
+    workflow_route = r"workflows/GUIDE\[1\].md#code-and-tests"
+    workflow = consumer / workflow_path
     workflow.parent.mkdir(parents=True)
     workflow.write_text(
         "# Guide\n- Status: Current\n- Read when: Implementing\n"
@@ -84,10 +90,13 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     )
     catalog = consumer / "docs/README.md"
     catalog.write_text(
-        "# Catalog\n## Details\n| Document | Status | Read when | Authority |\n"
+        "# Catalog\n"
+        r"## \[CLI\][Details](../ARCHITECTURE.md) & __`module`_`name`__"
+        "\n"
+        "| Document | Status | Read when | Authority |\n"
         "| --- | --- | --- | --- |\n"
         "| [guide][] | Current | Implementation | `application/example.py` |\n"
-        "\n[guide]: workflows/GUIDE.md#code-and-tests\n"
+        f"\n[guide]: {workflow_route}\n"
     )
     before = snapshot(consumer)
     run(cli, cwd=consumer / "docs", env=env)
@@ -97,7 +106,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     with config.open("a") as stream:
         stream.write(
             "\n[[tool.nox-python-standards.docs.navigation]]\n"
-            'path = "ARCHITECTURE.md"\ntargets = ["docs/README.md#details"]\n'
+            f'path = "ARCHITECTURE.md"\ntargets = ["{catalog_route}"]\n'
         )
     before = snapshot(consumer)
     run([*cli, "--root", str(consumer)], cwd=consumer.parent, env=env)
@@ -112,10 +121,27 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
             raise RuntimeError(f"Failed documentation check modified {path}")
         path.write_bytes(before[path])
 
+    broken_route = "docs/README.md#clidetails--modulename_"
+    reject(
+        guide,
+        guide.read_text().replace(catalog_route, broken_route),
+        f"ARCHITECTURE.md has missing heading fragment: {broken_route}",
+        "ARCHITECTURE.md Task router row 1 column 'Read' "
+        "must contain a local Markdown document",
+    )
+    reject(
+        guide,
+        guide.read_text().replace(
+            f"[{catalog_label}][]",
+            f"<https://example.invalid/?q=[Guide]({catalog_route})>",
+        ),
+        "ARCHITECTURE.md Task router row 1 column 'Read' "
+        "must contain a local Markdown document",
+    )
     reject(
         workflow,
         workflow.read_text().replace("Status: Current", "Status: TBD"),
-        "docs/workflows/GUIDE.md Status has unsupported value 'TBD'",
+        f"{workflow_path} Status has unsupported value 'TBD'",
     )
     reject(
         workflow,
@@ -126,8 +152,14 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     )
     reject(
         catalog,
-        "# Catalog\n## Details\n[unused]: workflows/GUIDE.md#code-and-tests\n",
-        "docs/workflows/GUIDE.md is not represented",
+        f"# Catalog\n## Details\n[unused]: {workflow_route}\n",
+        f"{workflow_path} is not represented",
+    )
+    missing_route = r"workflows/MISSING\[1\].md#code-and-tests"
+    reject(
+        catalog,
+        catalog.read_text().replace(workflow_route, missing_route),
+        f"docs/README.md has broken link: {missing_route}",
     )
     reject(
         catalog,
@@ -138,8 +170,8 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     # Both reference occurrences then render as text (GFM example 182).
     reject(
         guide,
-        guide.read_text().replace("\n\n[guide]:", "\n[guide]:"),
-        "ARCHITECTURE.md requires a navigation link to docs/README.md#details",
+        guide.read_text().replace(f"\n\n[{catalog_label}]:", f"\n[{catalog_label}]:"),
+        f"ARCHITECTURE.md requires a navigation link to {catalog_route}",
         "ARCHITECTURE.md Task router row 1 column 'Read' "
         "must contain a local Markdown document",
     )

@@ -34,6 +34,42 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     }
 
 
+def _configure_document_routes(root: Path, target: str, route: str) -> None:
+    _write(root, "AGENTS.md", f"# Guide\n{route}\n")
+    _write(
+        root,
+        "README.md",
+        "# Package\n\n"
+        "## Catalog\n\nDocument | Status\n--- | ---\n"
+        f"{route} | Current\n\n"
+        "## Tasks\n\nTask | Read\n--- | ---\n"
+        f"Setup | {route}\n",
+    )
+    with (root / "pyproject.toml").open("a") as stream:
+        stream.write(
+            f'''
+[[tool.nox-python-standards.docs.navigation]]
+path = "AGENTS.md"
+targets = ["{target}"]
+
+[[tool.nox-python-standards.docs.catalogs]]
+path = "README.md"
+include = ["docs/GUIDE.md"]
+
+[[tool.nox-python-standards.docs.catalogs.tables]]
+section = "Catalog"
+columns = ["Document", "Status"]
+document-column = "Document"
+
+[[tool.nox-python-standards.docs.routers]]
+path = "README.md"
+section = "Tasks"
+columns = ["Task", "Read"]
+link-columns = ["Read"]
+'''
+        )
+
+
 @pytest.fixture
 def docs_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
@@ -126,6 +162,148 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
     assert main([]) == 0
 
 
+# Heading IDs verified with pandoc 3.1.11.1 (pandoc -f gfm -t html).
+@pytest.mark.parametrize(
+    ("guide", "rendered", "broken"),
+    [
+        ("## Install _tools_\n", "install-tools", "install-_tools_"),
+        ("## [Sync][cmd]\n\n[cmd]: commands.md\n", "sync", "synccmd"),
+        ("## Setup & usage\n", "setup--usage", "setup-usage"),
+        (r"## \[CLI\][Sync](commands.md)", "clisync", "clisynccommandsmd"),
+        (r"## \[CLI\][Sync][cmd]" "\n\n[cmd]: commands.md\n", "clisync", "clisynccmd"),
+        (
+            r"## [Sync][cmd\[1\]]" "\n\n" r"[cmd\[1\]]: commands.md" "\n",
+            "sync",
+            "synccmd1",
+        ),
+        ("## Use __`module`_`name`__", "use-module_name", "use-modulename_"),
+        ("## _`user`__`id`_", "user__id", "userid"),
+        ("## Run `one  two`", "run-one--two", "run-one-two"),
+        ("## Setup    <!-- hidden -->    usage", "setup--usage", "setup-usage"),
+        (
+            "## <https://example.com/_docs_/>",
+            "httpsexamplecom_docs_",
+            "httpsexamplecomdocs",
+        ),
+        ("## <_docs_@example.com>", "_docs_examplecom", "docsexamplecom"),
+    ],
+)
+@pytest.mark.parametrize("valid", [True, False], ids=["working", "broken"])
+def test_heading_fragments_match_rendered_routes(
+    docs_consumer: Path,
+    capsys: pytest.CaptureFixture[str],
+    guide: str,
+    rendered: str,
+    broken: str,
+    valid: bool,
+) -> None:
+    target = f"docs/GUIDE.md#{rendered if valid else broken}"
+    _write(docs_consumer, "docs/GUIDE.md", guide)
+    _write(docs_consumer, "docs/commands.md", "# Commands\n")
+    _configure_document_routes(docs_consumer, target, f"[Guide]({target})")
+    before = _snapshot(docs_consumer)
+    assert main([]) == (0 if valid else 1)
+    if not valid:
+        error = capsys.readouterr().err
+        assert f"AGENTS.md has missing heading fragment: {target}" in error
+        assert f"AGENTS.md requires a navigation link to {target}" in error
+        assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+        assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+@pytest.mark.parametrize(("fragment", "status"), [("sync", 0), ("synccmd1", 1)])
+def test_escaped_reference_in_excluded_document_still_sets_its_anchor(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], fragment: str, status: int
+) -> None:
+    _write(
+        docs_consumer,
+        "pyproject.toml",
+        _NOX_TACH_POLICY.replace(
+            "required =", 'exclude = ["docs/GUIDE.md"]\nrequired ='
+        ),
+    )
+    _write(
+        docs_consumer,
+        "docs/GUIDE.md",
+        r"## [Sync][cmd\[1\]]" "\n\n" r"[cmd\[1\]]: commands.md" "\n",
+    )
+    _write(docs_consumer, "docs/commands.md", "# Commands\n")
+    target = f"docs/GUIDE.md#{fragment}"
+    _configure_document_routes(docs_consumer, target, f"[Guide]({target})")
+    before = _snapshot(docs_consumer)
+    assert main([]) == status
+    if status:
+        error = capsys.readouterr().err
+        assert f"AGENTS.md has missing heading fragment: {target}" in error
+        assert f"AGENTS.md requires a navigation link to {target}" in error
+        assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+        assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+def test_external_autolinks_cannot_satisfy_local_routes(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = "docs/GUIDE.md#details"
+    _configure_document_routes(
+        docs_consumer, target, f"<https://example.invalid/?q=[Guide]({target})>"
+    )
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert f"AGENTS.md requires a navigation link to {target}" in error
+    assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+    assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+@pytest.mark.parametrize("reference", [False, True], ids=["inline", "reference"])
+def test_escaped_destination_resolves_in_all_document_routes(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], reference: bool
+) -> None:
+    target = "docs/GUIDE.md#details-1"
+    source = r"docs/GUIDE\.md\#details\-1"
+    route = "[Guide][route]" if reference else f"[Guide]({source})"
+    _configure_document_routes(docs_consumer, target, route)
+    if reference:
+        for path in ("AGENTS.md", "README.md"):
+            with (docs_consumer / path).open("a", encoding="utf-8") as stream:
+                stream.write(f"\n[route]: {source}\n")
+    before = _snapshot(docs_consumer)
+    assert main([]) == 0
+    assert _snapshot(docs_consumer) == before
+
+    (docs_consumer / "docs/GUIDE.md").unlink()
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert f"AGENTS.md has broken link: {source}" in error
+    assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+    assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+def test_toml_navigation_paths_do_not_use_markdown_escaping(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(docs_consumer, "AGENTS.md", r"[Guide](docs/GUIDE\.md#details)")
+    assert main([]) == 0
+    capsys.readouterr()
+    config = docs_consumer / "pyproject.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n[[tool.nox-python-standards.docs.navigation]]\n"
+            'path = "AGENTS.md"\n'
+            r"targets = ['docs/GUIDE\.md#details']"
+            "\n"
+        )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "invalid repository-relative path" in error
+    assert repr(r"docs/GUIDE\.md") in error
+
+
 @pytest.mark.parametrize(
     ("link", "path"),
     [
@@ -168,9 +346,16 @@ def test_encoded_hash_preserves_filename_and_cannot_satisfy_heading(
     assert "broken link" not in error
 
 
-@pytest.mark.parametrize("from_policy", [False, True])
 @pytest.mark.parametrize(
-    ("escape", "reason"), [("%00", "contains a NUL byte"), ("%FF", "must encode UTF-8")]
+    ("from_policy", "escape", "reason"),
+    [
+        (True, "%00", "contains a NUL byte"),
+        (True, "%FF", "must encode UTF-8"),
+        (False, "%00", "contains a NUL byte"),
+        (False, "%FF", "must encode UTF-8"),
+        (False, r"\%00", "contains a NUL byte"),
+        (False, r"\%FF", "must encode UTF-8"),
+    ],
 )
 def test_invalid_link_bytes_fail_without_a_traceback(
     docs_consumer: Path,
@@ -192,22 +377,31 @@ def test_invalid_link_bytes_fail_without_a_traceback(
     before = _snapshot(docs_consumer)
     assert main([]) == 1
     error = capsys.readouterr().err
-    assert destination in error
+    assert repr(destination)[1:-1] in error
     assert reason in error
     assert "Traceback" not in error
     assert _snapshot(docs_consumer) == before
 
 
 def test_parent_and_symlink_escapes_are_rejected(
-    docs_consumer: Path, tmp_path_factory: pytest.TempPathFactory
+    docs_consumer: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     outside = tmp_path_factory.mktemp("outside") / "guide.md"
     outside.write_text("# Outside\n")
     (docs_consumer / "escape.md").symlink_to(outside)
     _write(docs_consumer, "AGENTS.md", "# Guide\n[Escape](escape.md)\n")
     assert main([]) == 1
-    _write(docs_consumer, "AGENTS.md", "# Guide\n[Escape](../outside.md)\n")
-    assert main([]) == 1
+    capsys.readouterr()
+    for source, reason in (
+        ("../outside.md", "links outside the repository"),
+        (r"\.\.\/outside.md", "links outside the repository"),
+        (r"\%2Foutside.md", "expected a relative path"),
+    ):
+        _write(docs_consumer, "AGENTS.md", f"# Guide\n[Escape]({source})\n")
+        assert main([]) == 1
+        assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("contents", ["[broken", "[tool.nox-python-standards]\n"])
