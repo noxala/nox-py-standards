@@ -22,7 +22,7 @@ _INLINE_DESTINATION = (
 _LINK_RE = re.compile(
     rf"\[([^\[\]]*)\](?:\(({_INLINE_DESTINATION}|[^)\r\n]*)\)|\[([^\[\]]*)\])"
 )
-_ESCAPED_LINK_CHARACTER_RE = re.compile(r"\\[\\\[\]]")
+_MARKDOWN_ESCAPE_RE = re.compile(rf"\\([{re.escape(punctuation)}])")
 _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _BLOCK_BOUNDARY_RE = re.compile(
     r" {0,3}(?:#{1,6}(?:[ \t].*)?|(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})"
@@ -141,29 +141,33 @@ def _without_inline_examples(
     return "".join(rendered)
 
 
-def _mask_escaped_brackets(text: str) -> str:
-    """Hide escaped bracket delimiters without moving label or target offsets."""
-    return _ESCAPED_LINK_CHARACTER_RE.sub(
-        lambda match: match[0] if match[0][1] == "\\" else "..", text
-    )
+def _mask_escaped_punctuation(text: str) -> str:
+    """Hide escaped delimiters without moving label or destination offsets."""
+    return _MARKDOWN_ESCAPE_RE.sub("..", text)
+
+
+def _unescape_punctuation(text: str) -> str:
+    return _MARKDOWN_ESCAPE_RE.sub(r"\1", text)
 
 
 def _normalize_reference_label(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
-def _link_target(raw_destination: str) -> str:
+def _link_target(raw_destination: str) -> tuple[str, bool]:
     value = raw_destination.strip()
     if not value:
         raise ValueError("empty link destination")
 
+    syntax = _mask_escaped_punctuation(value)
+    bare_delimiters = False
     if value.startswith("<"):
-        end = value.find(">")
+        end = syntax.find(">")
         if end < 0:
             raise ValueError(f"unterminated angle-bracket link destination: {value}")
         target = value[1:end]
         title = value[end + 1 :]
-        if "<" in target or "\n" in target:
+        if "<" in syntax[1:end] or "\n" in target:
             raise ValueError(f"invalid angle-bracket link destination: {target!r}")
         if title and not title[0].isspace():
             raise ValueError(f"link title must follow whitespace: {title!r}")
@@ -171,18 +175,14 @@ def _link_target(raw_destination: str) -> str:
         parts = value.split(maxsplit=1)
         target = parts[0]
         title = parts[1] if len(parts) > 1 else ""
-        if (
-            any(character in target for character in "<>()")
-            and not target.startswith("/")
-            and _EXTERNAL_SCHEME_RE.match(target) is None
-        ):
-            raise ValueError(f"invalid link destination: {target!r}")
+        target_syntax = syntax[: len(target)]
+        bare_delimiters = any(character in target_syntax for character in "<>()")
 
     if not target:
         raise ValueError("empty link destination")
     if title and _LINK_TITLE_RE.fullmatch(title.strip()) is None:
         raise ValueError(f"invalid link title: {title.strip()!r}")
-    return target
+    return target, bare_delimiters
 
 
 def decode_link_component(value: str) -> str:
@@ -195,28 +195,34 @@ def decode_link_component(value: str) -> str:
     return decoded
 
 
-def _parse_link_destination(target: str) -> _Destination:
+def _parse_link_destination(raw_destination: str) -> _Destination:
+    raw_target, bare_delimiters = _link_target(raw_destination)
+    target = _unescape_punctuation(raw_target)
+    # Resolve Markdown escapes before interpreting URL separators. Decode
+    # percent escapes only after splitting, so %23 can name a file with a hash.
     if target.startswith("/") or _EXTERNAL_SCHEME_RE.match(target):
         return None, None
+    if bare_delimiters:
+        raise ValueError(f"invalid link destination: {raw_target!r}")
 
     path_and_query, separator, fragment = target.partition("#")
     path_text = path_and_query.split("?", maxsplit=1)[0]
     if not path_text and not separator:
-        return None, f"invalid local link destination: {target}"
+        return None, f"invalid local link destination: {raw_target}"
     try:
         path_text = decode_link_component(path_text)
         decoded_fragment = decode_link_component(fragment) if separator else None
     except ValueError as exc:
-        return None, f"invalid local link destination {target!r}: {exc}"
+        return None, f"invalid local link destination {raw_target!r}: {exc}"
     if path_text.startswith("/"):
         return (
             None,
-            f"invalid local link destination {target!r}: expected a relative path",
+            f"invalid local link destination {raw_target!r}: expected a relative path",
         )
 
     return (
         LocalLink(
-            destination=target,
+            destination=raw_target,
             path_text=path_text,
             fragment=decoded_fragment,
         ),
@@ -234,16 +240,18 @@ def _read_references(
     for line in lines:
         body = line.body or ""
         if at_block_start and not line.nested:
-            match = _REFERENCE_DEFINITION_RE.fullmatch(_mask_escaped_brackets(body))
+            match = _REFERENCE_DEFINITION_RE.fullmatch(_mask_escaped_punctuation(body))
             if match is not None:
                 label = _normalize_reference_label(body[match.start(1) : match.end(1)])
                 if label:
                     try:
-                        target = _link_target(body[match.start(2) : match.end(2)])
+                        destination = _parse_link_destination(
+                            body[match.start(2) : match.end(2)]
+                        )
                     except ValueError as exc:
                         malformed.setdefault(label, (None, str(exc)))
                     else:
-                        references.setdefault(label, _parse_link_destination(target))
+                        references.setdefault(label, destination)
                         rendered.append(replace(line, body=None))
                         continue
         rendered.append(line)
@@ -280,7 +288,7 @@ def _reference_label(text: str, match: re.Match[str]) -> str:
 
 
 def _link_matches(visible: str) -> Iterator[re.Match[str]]:
-    return _LINK_RE.finditer(_mask_escaped_brackets(visible))
+    return _LINK_RE.finditer(_mask_escaped_punctuation(visible))
 
 
 def _read_links(
@@ -297,11 +305,10 @@ def _read_links(
         if match.group(2) is not None:
             raw_destination = text[match.start(2) : match.end(2)]
             try:
-                target = _link_target(raw_destination)
+                link, error = _parse_link_destination(raw_destination)
             except ValueError as exc:
                 errors.append(str(exc))
                 continue
-            link, error = _parse_link_destination(target)
         else:
             label = _reference_label(text, match)
             destination = references.get(_normalize_reference_label(label))
@@ -336,7 +343,7 @@ def _heading_links(
                 continue
         else:
             try:
-                _link_target(text[match.start(2) : match.end(2)])
+                _parse_link_destination(text[match.start(2) : match.end(2)])
             except ValueError:
                 continue
         yield (

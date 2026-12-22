@@ -45,6 +45,72 @@ def test_rendered_links_resolve_destinations(usage: str) -> None:
     assert links[0].fragment == "details"
 
 
+@pytest.mark.parametrize("reference", [False, True], ids=["inline", "reference"])
+@pytest.mark.parametrize("angle", [False, True], ids=["bare", "angle"])
+@pytest.mark.parametrize(
+    ("destination", "path", "fragment"),
+    [
+        ("guide[1].md", "guide[1].md", None),
+        (r"guide\[1].md", "guide[1].md", None),
+        (r"guide\[1\].md", "guide[1].md", None),
+        ("guide%5B1%5D.md", "guide[1].md", None),
+        (r"my\_guide.md", "my_guide.md", None),
+        (r"guide\(draft\).md", "guide(draft).md", None),
+        (r"guide\<draft\>.md", "guide<draft>.md", None),
+        (r"guide\\_notes.md", r"guide\_notes.md", None),
+        (r"guide\q.md", r"guide\q.md", None),
+        (r"guide\é.md", r"guide\é.md", None),
+        ("guide%5C_notes.md", r"guide\_notes.md", None),
+        (r"guide\%23notes.md", "guide#notes.md", None),
+        ("guide%2523notes.md", "guide%23notes.md", None),
+        (r"guide.md\?mode=brief\#setup\_1", "guide.md", "setup_1"),
+    ],
+)
+def test_link_destinations_resolve_escapes_once(
+    destination: str, path: str, fragment: str | None, angle: bool, reference: bool
+) -> None:
+    target = f"<{destination}>" if angle else destination
+    invocation = (
+        f'[Read][route] [After](after.md)\n\n[route]: {target} "Title (note)"'
+        if reference
+        else f'[Read]({target} "Title (note)") [After](after.md)'
+    )
+    links, errors = markdown_links(invocation)
+    assert not errors
+    assert links == (
+        LocalLink(destination=destination, path_text=path, fragment=fragment),
+        LocalLink(destination="after.md", path_text="after.md", fragment=None),
+    )
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        r"https\://example.invalid/guide\[1\].md",
+        r"https\://example.invalid/guide_(draft)",
+        r"\/site/guide.md",
+    ],
+)
+def test_classification_uses_the_unescaped_destination(destination: str) -> None:
+    assert markdown_links(f"[Read]({destination})") == ((), ())
+    assert markdown_links(f"[Read][route]\n\n[route]: {destination}") == ((), ())
+
+
+def test_image_destinations_use_the_same_escapes() -> None:
+    destination = r"icons/guide\[1\].png"
+    assert markdown_links(f"![Guide]({destination})") == (
+        (
+            LocalLink(
+                destination=destination,
+                path_text="icons/guide[1].png",
+                is_image=True,
+                fragment=None,
+            ),
+        ),
+        (),
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     [

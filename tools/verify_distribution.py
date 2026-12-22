@@ -79,7 +79,9 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     for path in ("application/example.py", "test/test_consumer.py"):
         (consumer / path).parent.mkdir()
         (consumer / path).write_text('raise RuntimeError("consumer imported")\n')
-    workflow = consumer / "docs/workflows/GUIDE.md"
+    workflow_path = "docs/workflows/GUIDE[1].md"
+    workflow_route = r"workflows/GUIDE\[1\].md#code-and-tests"
+    workflow = consumer / workflow_path
     workflow.parent.mkdir(parents=True)
     workflow.write_text(
         "# Guide\n- Status: Current\n- Read when: Implementing\n"
@@ -94,7 +96,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
         "| Document | Status | Read when | Authority |\n"
         "| --- | --- | --- | --- |\n"
         "| [guide][] | Current | Implementation | `application/example.py` |\n"
-        "\n[guide]: workflows/GUIDE.md#code-and-tests\n"
+        f"\n[guide]: {workflow_route}\n"
     )
     before = snapshot(consumer)
     run(cli, cwd=consumer / "docs", env=env)
@@ -139,7 +141,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     reject(
         workflow,
         workflow.read_text().replace("Status: Current", "Status: TBD"),
-        "docs/workflows/GUIDE.md Status has unsupported value 'TBD'",
+        f"{workflow_path} Status has unsupported value 'TBD'",
     )
     reject(
         workflow,
@@ -150,8 +152,14 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     )
     reject(
         catalog,
-        "# Catalog\n## Details\n[unused]: workflows/GUIDE.md#code-and-tests\n",
-        "docs/workflows/GUIDE.md is not represented",
+        f"# Catalog\n## Details\n[unused]: {workflow_route}\n",
+        f"{workflow_path} is not represented",
+    )
+    missing_route = r"workflows/MISSING\[1\].md#code-and-tests"
+    reject(
+        catalog,
+        catalog.read_text().replace(workflow_route, missing_route),
+        f"docs/README.md has broken link: {missing_route}",
     )
     reject(
         catalog,

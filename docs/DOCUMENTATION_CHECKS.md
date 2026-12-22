@@ -99,16 +99,19 @@ uses `#run-one--two`. Spaces on either side of an inline comment also remain
 separate. Literal underscores in angle-bracket autolinks remain part of the
 heading text.
 
-The checker splits paths and fragments before percent decoding, including in
-required navigation settings. `guide.md#details` points to a heading in `guide.md`.
-In `guide.md%23details`, the encoded hash is part of the filename. Percent escapes
+Link destinations accept backslash escapes for ASCII punctuation. For example,
+`[Read](guide\[1\].md)` links to `guide[1].md`. The checker resolves these
+escapes before separating the path, query, and fragment. A `\#` still starts
+a fragment, so use `guide%23details.md` to link to a filename containing a hash.
+Markdown escapes apply only to links in documents. TOML navigation targets use
+TOML syntax. Paths and fragments are split before percent decoding. Percent escapes
 must encode UTF-8 without a NUL byte. External schemes, network URLs, and site-root
 URLs are skipped. Brackets and parentheses inside external angle-bracket
 autolinks are part of the URL. Heading fragments are checked on Markdown targets.
 
 Use top-level single-line reference definitions, fenced examples, ATX headings,
 and explicit Markdown links for guidance routes. Shortcut references (`[route]`),
-nested bracket labels, parentheses inside bare local destinations,
+nested bracket labels, unescaped parentheses inside bare local destinations,
 multiline definitions, definitions in lists or block quotes, indented code blocks,
 and HTML navigation are outside the supported subset.
 

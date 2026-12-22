@@ -258,6 +258,52 @@ def test_external_autolinks_cannot_satisfy_local_routes(
     assert _snapshot(docs_consumer) == before
 
 
+@pytest.mark.parametrize("reference", [False, True], ids=["inline", "reference"])
+def test_escaped_destination_resolves_in_all_document_routes(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], reference: bool
+) -> None:
+    target = "docs/GUIDE.md#details-1"
+    source = r"docs/GUIDE\.md\#details\-1"
+    route = "[Guide][route]" if reference else f"[Guide]({source})"
+    _configure_document_routes(docs_consumer, target, route)
+    if reference:
+        for path in ("AGENTS.md", "README.md"):
+            with (docs_consumer / path).open("a", encoding="utf-8") as stream:
+                stream.write(f"\n[route]: {source}\n")
+    before = _snapshot(docs_consumer)
+    assert main([]) == 0
+    assert _snapshot(docs_consumer) == before
+
+    (docs_consumer / "docs/GUIDE.md").unlink()
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert f"AGENTS.md has broken link: {source}" in error
+    assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+    assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+def test_toml_navigation_paths_do_not_use_markdown_escaping(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(docs_consumer, "AGENTS.md", r"[Guide](docs/GUIDE\.md#details)")
+    assert main([]) == 0
+    capsys.readouterr()
+    config = docs_consumer / "pyproject.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n[[tool.nox-python-standards.docs.navigation]]\n"
+            'path = "AGENTS.md"\n'
+            r"targets = ['docs/GUIDE\.md#details']"
+            "\n"
+        )
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert "invalid repository-relative path" in error
+    assert repr(r"docs/GUIDE\.md") in error
+
+
 @pytest.mark.parametrize(
     ("link", "path"),
     [
@@ -300,9 +346,16 @@ def test_encoded_hash_preserves_filename_and_cannot_satisfy_heading(
     assert "broken link" not in error
 
 
-@pytest.mark.parametrize("from_policy", [False, True])
 @pytest.mark.parametrize(
-    ("escape", "reason"), [("%00", "contains a NUL byte"), ("%FF", "must encode UTF-8")]
+    ("from_policy", "escape", "reason"),
+    [
+        (True, "%00", "contains a NUL byte"),
+        (True, "%FF", "must encode UTF-8"),
+        (False, "%00", "contains a NUL byte"),
+        (False, "%FF", "must encode UTF-8"),
+        (False, r"\%00", "contains a NUL byte"),
+        (False, r"\%FF", "must encode UTF-8"),
+    ],
 )
 def test_invalid_link_bytes_fail_without_a_traceback(
     docs_consumer: Path,
@@ -324,22 +377,31 @@ def test_invalid_link_bytes_fail_without_a_traceback(
     before = _snapshot(docs_consumer)
     assert main([]) == 1
     error = capsys.readouterr().err
-    assert destination in error
+    assert repr(destination)[1:-1] in error
     assert reason in error
     assert "Traceback" not in error
     assert _snapshot(docs_consumer) == before
 
 
 def test_parent_and_symlink_escapes_are_rejected(
-    docs_consumer: Path, tmp_path_factory: pytest.TempPathFactory
+    docs_consumer: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     outside = tmp_path_factory.mktemp("outside") / "guide.md"
     outside.write_text("# Outside\n")
     (docs_consumer / "escape.md").symlink_to(outside)
     _write(docs_consumer, "AGENTS.md", "# Guide\n[Escape](escape.md)\n")
     assert main([]) == 1
-    _write(docs_consumer, "AGENTS.md", "# Guide\n[Escape](../outside.md)\n")
-    assert main([]) == 1
+    capsys.readouterr()
+    for source, reason in (
+        ("../outside.md", "links outside the repository"),
+        (r"\.\.\/outside.md", "links outside the repository"),
+        (r"\%2Foutside.md", "expected a relative path"),
+    ):
+        _write(docs_consumer, "AGENTS.md", f"# Guide\n[Escape]({source})\n")
+        assert main([]) == 1
+        assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("contents", ["[broken", "[tool.nox-python-standards]\n"])
