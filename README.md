@@ -25,7 +25,7 @@ requires-python = ">=3.14,<3.15"
 
 [dependency-groups]
 dev = [
-    "nox-py-standards==0.4.5",
+    "nox-py-standards==0.4.6",
     "ruff==0.15.14",
     "pyright==1.1.411",
 ]
@@ -179,6 +179,15 @@ the `nox-py-standards check/sync` command contract or run consumer tools.
 Complete [compact](docs/examples/compact.toml) and
 [progressive-disclosure](docs/examples/progressive.toml) policy examples are tested
 in CI; adapt them explicitly to the consuming repository.
+
+## Upgrading to 0.4.6
+
+- **Directory names.** The read-only `check` reports leading or trailing
+  whitespace in the checkout name and directories in the Git inventory.
+  See [examples and scope](#directory-names).
+- **Markdown links.** `nox-docs-check` validates heading fragments against
+  rendered headings and resolves backslash-escaped punctuation in link
+  destinations. See [file selection and links](docs/DOCUMENTATION_CHECKS.md#file-selection-and-links).
 
 ## Upgrading to 0.4.5
 
