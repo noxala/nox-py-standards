@@ -103,6 +103,14 @@ environment.
 From 0.1: `config check/sync` becomes `check/sync`; other commands are removed.
 `check` no longer runs source lint, formatting, headers, typing or tests.
 
+### Directory names
+
+`check` reports leading or trailing Unicode whitespace in the checkout folder's
+own name and in directories represented by files in the
+[Git inventory](#source-scope). For example, a file under `docs/guide ` produces
+`Directory 'docs/guide ' has leading or trailing whitespace.` once for that
+directory. Names such as `.github`, `__tests__` and `test data` pass.
+
 ### Offline version checks
 
 Use the locked Python Pyright wheel in a standard Linux or macOS virtual

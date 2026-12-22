@@ -300,7 +300,7 @@ def lock_example(
         raise RuntimeError(f"Consumer did not lock {wheel}")
 
 
-def verify_standards(consumer: Path, env: dict[str, str]) -> None:
+def verify_standards(consumer: Path, env: dict[str, str]) -> Path:
     cli = "nox-py-standards"
     project = consumer / "pyproject.toml"
     lock = (consumer / "uv.lock").read_bytes()
@@ -350,6 +350,19 @@ def verify_standards(consumer: Path, env: dict[str, str]) -> None:
     run([cli, "--root", str(consumer), "sync"], cwd=consumer.parent, env=env)
     if snapshot(consumer) != before:
         raise RuntimeError("Second installed sync changed the consumer")
+    expect_failure(
+        [cli, "--root", str(consumer), "check"],
+        f"Directory {consumer.resolve().as_posix()!r} "
+        "has leading or trailing whitespace.",
+        cwd=sibling,
+        env=env,
+    )
+    if snapshot(consumer) != before or snapshot(sibling) != untouched:
+        raise RuntimeError("Directory check modified the consumer or its neighbor")
+
+    consumer = consumer.rename(consumer.with_name("checked-consumer"))
+    project = consumer / "pyproject.toml"
+    before = snapshot(consumer)
     expect_failure([cli, "check"], "Could not find 'ruff'", cwd=consumer, env=env)
     if snapshot(consumer) != before:
         raise RuntimeError("Missing-tool check modified the consumer")
@@ -362,6 +375,7 @@ def verify_standards(consumer: Path, env: dict[str, str]) -> None:
     if snapshot(consumer) != stale or snapshot(sibling) != untouched:
         raise RuntimeError("Modified stale approval or a neighboring checkout")
     project.write_bytes(before[project])
+    return consumer
 
 
 def verify_installation(
@@ -427,7 +441,7 @@ def verify_installation(
         env=offline,
     )
     verify_docs_cli(examples, case / "docs-consumer", offline)
-    verify_standards(consumer, offline)
+    consumer = verify_standards(consumer, offline)
 
     before = snapshot(consumer)
     run([uv, "sync", "--locked"], cwd=consumer, env=install)
