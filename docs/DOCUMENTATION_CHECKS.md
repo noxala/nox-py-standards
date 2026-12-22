@@ -92,6 +92,12 @@ produce two hyphens. A heading such as `## [Sync][command]` uses `#sync` when
 such as `## python_tools` stay in the fragment. Repeated anchors get unique
 suffixes such as `#details-1`.
 
+Escaped brackets are literal text. For example, `## \[CLI\][Sync](cmd.md)` uses
+`#clisync`. Spaces inside code spans stay distinct, so `` ## Run `one  two` ``
+uses `#run-one--two`. Spaces on either side of an inline comment also remain
+separate. Literal underscores in angle-bracket autolinks remain part of the
+heading text.
+
 The checker splits paths and fragments before percent decoding, including in
 required navigation settings. `guide.md#details` points to a heading in `guide.md`.
 In `guide.md%23details`, the encoded hash is part of the filename. Percent escapes

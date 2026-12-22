@@ -133,6 +133,18 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
         ("## Install _tools_\n", "install-tools", "install-_tools_"),
         ("## [Sync][cmd]\n\n[cmd]: commands.md\n", "sync", "synccmd"),
         ("## Setup & usage\n", "setup--usage", "setup-usage"),
+        (r"## \[CLI\][Sync](commands.md)", "clisync", "clisynccommandsmd"),
+        (r"## \[CLI\][Sync][cmd]" "\n\n[cmd]: commands.md\n", "clisync", "clisynccmd"),
+        ("## Use __`module`_`name`__", "use-module_name", "use-modulename_"),
+        ("## _`user`__`id`_", "user__id", "userid"),
+        ("## Run `one  two`", "run-one--two", "run-one-two"),
+        ("## Setup    <!-- hidden -->    usage", "setup--usage", "setup-usage"),
+        (
+            "## <https://example.com/_docs_/>",
+            "httpsexamplecom_docs_",
+            "httpsexamplecomdocs",
+        ),
+        ("## <_docs_@example.com>", "_docs_examplecom", "docsexamplecom"),
     ],
 )
 @pytest.mark.parametrize("valid", [True, False], ids=["working", "broken"])

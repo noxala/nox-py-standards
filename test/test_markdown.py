@@ -182,6 +182,20 @@ def test_escaped_backslash_does_not_escape_a_link() -> None:
     assert [link.destination for link in links] == ["guide.md"]
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [
+        r"\[CLI\][Guide](guide.md)",
+        r"\[CLI\][Guide][route]",
+        r"[Guide \[CLI\]](guide.md)",
+    ],
+)
+def test_escaped_brackets_preserve_links(usage: str) -> None:
+    links, errors = markdown_links(usage + "\n\n[route]: guide.md")
+    assert not errors
+    assert [link.destination for link in links] == ["guide.md"]
+
+
 def test_backticks_cannot_hide_navigation_in_another_paragraph() -> None:
     links, errors = markdown_links("`open\n\n[Guide](guide.md)\n\nclose`")
     assert not errors
@@ -340,6 +354,10 @@ def test_heading_markers_require_whitespace_in_the_original_line() -> None:
 )
 def test_heading_anchors_keep_visible_text(heading: str, expected: str) -> None:
     assert heading_anchors(heading) == {expected}
+
+
+def test_heading_can_pair_runs_with_lengths_divisible_by_three() -> None:
+    assert heading_anchors("## Use ___`left`___`right`___") == {"use-leftright___"}
 
 
 def test_heading_anchors_disambiguate_after_removing_markup() -> None:

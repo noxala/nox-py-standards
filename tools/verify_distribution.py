@@ -66,7 +66,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     readme.write_text("# Project\n[Catalog](docs/README.md)\n")
     agents.write_text("# Guide\n[Architecture](ARCHITECTURE.md)\n")
     guide = consumer / "ARCHITECTURE.md"
-    catalog_route = "docs/README.md#details--links"
+    catalog_route = "docs/README.md#clidetails--module_name"
     guide.write_text(
         f"# Architecture\n[Details][guide]\n\n[guide]: {catalog_route}\n"
         "`[Example](absent.md)`\n"
@@ -85,7 +85,9 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     )
     catalog = consumer / "docs/README.md"
     catalog.write_text(
-        "# Catalog\n## Details & _links_\n"
+        "# Catalog\n"
+        r"## \[CLI\][Details](../ARCHITECTURE.md) & __`module`_`name`__"
+        "\n"
         "| Document | Status | Read when | Authority |\n"
         "| --- | --- | --- | --- |\n"
         "| [guide][] | Current | Implementation | `application/example.py` |\n"
@@ -114,7 +116,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
             raise RuntimeError(f"Failed documentation check modified {path}")
         path.write_bytes(before[path])
 
-    broken_route = "docs/README.md#details-links"
+    broken_route = "docs/README.md#clidetails--modulename_"
     reject(
         guide,
         guide.read_text().replace(catalog_route, broken_route),
