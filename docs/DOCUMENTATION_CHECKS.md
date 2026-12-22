@@ -63,9 +63,10 @@ resolve both the paragraph link and any references in table cells.
 
 Labels may span lines within a paragraph, including inside a list item or
 blockquote, and contain inline code. Reference labels ignore case and normalize
-whitespace. A table link stays within its cell, including in tables inside lists
-or blockquotes. Navigation uses the columns declared by the header. Configured
-catalog and router rules check each row's full width.
+whitespace. A label can use escaped brackets, as in `[Sync][cmd\[1\]]` with
+`[cmd\[1\]]: commands.md`. A table link stays within its cell, including in tables
+inside lists or blockquotes. Navigation uses the columns declared by the header.
+Configured catalog and router rules check each row's full width.
 For an inline link, whitespace around the destination and before its closing
 parenthesis may include line breaks within the same paragraph. The first valid
 reference definition wins. An unused definition contributes no route and its
@@ -102,7 +103,8 @@ The checker splits paths and fragments before percent decoding, including in
 required navigation settings. `guide.md#details` points to a heading in `guide.md`.
 In `guide.md%23details`, the encoded hash is part of the filename. Percent escapes
 must encode UTF-8 without a NUL byte. External schemes, network URLs, and site-root
-URLs are skipped. Heading fragments are checked on Markdown targets.
+URLs are skipped. Brackets and parentheses inside external angle-bracket
+autolinks are part of the URL. Heading fragments are checked on Markdown targets.
 
 Use top-level single-line reference definitions, fenced examples, ATX headings,
 and explicit Markdown links for guidance routes. Shortcut references (`[route]`),

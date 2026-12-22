@@ -34,6 +34,42 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     }
 
 
+def _configure_document_routes(root: Path, target: str, route: str) -> None:
+    _write(root, "AGENTS.md", f"# Guide\n{route}\n")
+    _write(
+        root,
+        "README.md",
+        "# Package\n\n"
+        "## Catalog\n\nDocument | Status\n--- | ---\n"
+        f"{route} | Current\n\n"
+        "## Tasks\n\nTask | Read\n--- | ---\n"
+        f"Setup | {route}\n",
+    )
+    with (root / "pyproject.toml").open("a") as stream:
+        stream.write(
+            f'''
+[[tool.nox-python-standards.docs.navigation]]
+path = "AGENTS.md"
+targets = ["{target}"]
+
+[[tool.nox-python-standards.docs.catalogs]]
+path = "README.md"
+include = ["docs/GUIDE.md"]
+
+[[tool.nox-python-standards.docs.catalogs.tables]]
+section = "Catalog"
+columns = ["Document", "Status"]
+document-column = "Document"
+
+[[tool.nox-python-standards.docs.routers]]
+path = "README.md"
+section = "Tasks"
+columns = ["Task", "Read"]
+link-columns = ["Read"]
+'''
+        )
+
+
 @pytest.fixture
 def docs_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
@@ -135,6 +171,11 @@ def test_encoded_paths_reference_links_and_non_markdown_fragments(
         ("## Setup & usage\n", "setup--usage", "setup-usage"),
         (r"## \[CLI\][Sync](commands.md)", "clisync", "clisynccommandsmd"),
         (r"## \[CLI\][Sync][cmd]" "\n\n[cmd]: commands.md\n", "clisync", "clisynccmd"),
+        (
+            r"## [Sync][cmd\[1\]]" "\n\n" r"[cmd\[1\]]: commands.md" "\n",
+            "sync",
+            "synccmd1",
+        ),
         ("## Use __`module`_`name`__", "use-module_name", "use-modulename_"),
         ("## _`user`__`id`_", "user__id", "userid"),
         ("## Run `one  two`", "run-one--two", "run-one-two"),
@@ -159,39 +200,7 @@ def test_heading_fragments_match_rendered_routes(
     target = f"docs/GUIDE.md#{rendered if valid else broken}"
     _write(docs_consumer, "docs/GUIDE.md", guide)
     _write(docs_consumer, "docs/commands.md", "# Commands\n")
-    _write(docs_consumer, "AGENTS.md", f"# Guide\n[Read]({target})\n")
-    _write(
-        docs_consumer,
-        "README.md",
-        "# Package\n\n"
-        "## Catalog\n\nDocument | Status\n--- | ---\n"
-        f"[Guide]({target}) | Current\n\n"
-        "## Tasks\n\nTask | Read\n--- | ---\n"
-        f"Setup | [Guide]({target})\n",
-    )
-    with (docs_consumer / "pyproject.toml").open("a") as stream:
-        stream.write(
-            f'''
-[[tool.nox-python-standards.docs.navigation]]
-path = "AGENTS.md"
-targets = ["{target}"]
-
-[[tool.nox-python-standards.docs.catalogs]]
-path = "README.md"
-include = ["docs/GUIDE.md"]
-
-[[tool.nox-python-standards.docs.catalogs.tables]]
-section = "Catalog"
-columns = ["Document", "Status"]
-document-column = "Document"
-
-[[tool.nox-python-standards.docs.routers]]
-path = "README.md"
-section = "Tasks"
-columns = ["Task", "Read"]
-link-columns = ["Read"]
-'''
-        )
+    _configure_document_routes(docs_consumer, target, f"[Guide]({target})")
     before = _snapshot(docs_consumer)
     assert main([]) == (0 if valid else 1)
     if not valid:
@@ -200,6 +209,52 @@ link-columns = ["Read"]
         assert f"AGENTS.md requires a navigation link to {target}" in error
         assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
         assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+@pytest.mark.parametrize(("fragment", "status"), [("sync", 0), ("synccmd1", 1)])
+def test_escaped_reference_in_excluded_document_still_sets_its_anchor(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str], fragment: str, status: int
+) -> None:
+    _write(
+        docs_consumer,
+        "pyproject.toml",
+        _NOX_TACH_POLICY.replace(
+            "required =", 'exclude = ["docs/GUIDE.md"]\nrequired ='
+        ),
+    )
+    _write(
+        docs_consumer,
+        "docs/GUIDE.md",
+        r"## [Sync][cmd\[1\]]" "\n\n" r"[cmd\[1\]]: commands.md" "\n",
+    )
+    _write(docs_consumer, "docs/commands.md", "# Commands\n")
+    target = f"docs/GUIDE.md#{fragment}"
+    _configure_document_routes(docs_consumer, target, f"[Guide]({target})")
+    before = _snapshot(docs_consumer)
+    assert main([]) == status
+    if status:
+        error = capsys.readouterr().err
+        assert f"AGENTS.md has missing heading fragment: {target}" in error
+        assert f"AGENTS.md requires a navigation link to {target}" in error
+        assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+        assert "README.md Tasks row 1 column 'Read' must contain" in error
+    assert _snapshot(docs_consumer) == before
+
+
+def test_external_autolinks_cannot_satisfy_local_routes(
+    docs_consumer: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = "docs/GUIDE.md#details"
+    _configure_document_routes(
+        docs_consumer, target, f"<https://example.invalid/?q=[Guide]({target})>"
+    )
+    before = _snapshot(docs_consumer)
+    assert main([]) == 1
+    error = capsys.readouterr().err
+    assert f"AGENTS.md requires a navigation link to {target}" in error
+    assert "README.md section 'Catalog' table 1 row 1 column 'Document'" in error
+    assert "README.md Tasks row 1 column 'Read' must contain" in error
     assert _snapshot(docs_consumer) == before
 
 

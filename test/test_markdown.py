@@ -92,6 +92,43 @@ def test_collapsed_reference_preserves_inline_code_in_its_label() -> None:
     assert [link.destination for link in links] == ["guide.md"]
 
 
+def test_escaped_reference_labels_keep_their_original_identity() -> None:
+    links, errors = markdown_links(
+        r"[Read][CMD\[1\]] and [cmd\[1\]][] and [Other][cmd..1..]"
+        "\n\n"
+        r'[cmd\[1\]]: guide.md#setup "Title [with brackets]"'
+        "\n[cmd..1..]: other.md\n"
+    )
+    assert not errors
+    assert [link.destination for link in links] == [
+        "guide.md#setup",
+        "guide.md#setup",
+        "other.md",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        ("<https://example.invalid/?q=[Guide](missing.md)>", []),
+        ("<https://example.invalid/?q=[Guide][undefined]>[Next](next.md)", ["next.md"]),
+        (
+            '[Guide](<https://example.invalid/?q=[Guide](missing.md)> "Title (manual)")'
+            "[Next](next.md)",
+            ["next.md"],
+        ),
+        (r"\<https://example.invalid/?q=[Guide](guide.md)>", ["guide.md"]),
+    ],
+)
+def test_external_autolinks_do_not_contribute_local_links(
+    usage: str, expected: list[str]
+) -> None:
+    links, errors = markdown_links(usage)
+    assert not errors
+    assert [link.destination for link in links] == expected
+    assert all(not link.is_image for link in links)
+
+
 @pytest.mark.parametrize(
     "definition",
     ["`[ref]: guide.md`", "```\n[ref]: guide.md\n```", "<!--\n[ref]: guide.md\n-->"],

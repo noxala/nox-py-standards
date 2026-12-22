@@ -67,11 +67,14 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     agents.write_text("# Guide\n[Architecture](ARCHITECTURE.md)\n")
     guide = consumer / "ARCHITECTURE.md"
     catalog_route = "docs/README.md#clidetails--module_name"
+    catalog_label = r"guide\[1\]"
     guide.write_text(
-        f"# Architecture\n[Details][guide]\n\n[guide]: {catalog_route}\n"
+        f"# Architecture\n[Details][{catalog_label}]\n\n"
+        f"[{catalog_label}]: {catalog_route}\n"
         "`[Example](absent.md)`\n"
         "## Task router\n| Task | Read | Implementation authority |\n"
-        "| --- | --- | --- |\n| Example | [guide][] | `application/example.py` |\n"
+        "| --- | --- | --- |\n"
+        f"| Example | [{catalog_label}][] | `application/example.py` |\n"
     )
     for path in ("application/example.py", "test/test_consumer.py"):
         (consumer / path).parent.mkdir()
@@ -125,6 +128,15 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
         "must contain a local Markdown document",
     )
     reject(
+        guide,
+        guide.read_text().replace(
+            f"[{catalog_label}][]",
+            f"<https://example.invalid/?q=[Guide]({catalog_route})>",
+        ),
+        "ARCHITECTURE.md Task router row 1 column 'Read' "
+        "must contain a local Markdown document",
+    )
+    reject(
         workflow,
         workflow.read_text().replace("Status: Current", "Status: TBD"),
         "docs/workflows/GUIDE.md Status has unsupported value 'TBD'",
@@ -150,7 +162,7 @@ def verify_docs_cli(examples: Path, consumer: Path, env: dict[str, str]) -> None
     # Both reference occurrences then render as text (GFM example 182).
     reject(
         guide,
-        guide.read_text().replace("\n\n[guide]:", "\n[guide]:"),
+        guide.read_text().replace(f"\n\n[{catalog_label}]:", f"\n[{catalog_label}]:"),
         f"ARCHITECTURE.md requires a navigation link to {catalog_route}",
         "ARCHITECTURE.md Task router row 1 column 'Read' "
         "must contain a local Markdown document",

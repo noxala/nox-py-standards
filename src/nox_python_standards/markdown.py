@@ -40,7 +40,7 @@ _AUTOLINK_EMAIL = (
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
     rf"{_AUTOLINK_DOMAIN_LABEL}(?:\.{_AUTOLINK_DOMAIN_LABEL})*"
 )
-_HEADING_LITERAL_RE = re.compile(
+_INLINE_LITERAL_RE = re.compile(
     rf"{_INLINE_EXAMPLE_RE.pattern}|<(?:{_AUTOLINK_URI}|{_AUTOLINK_EMAIL})>"
 )
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t\r]*\n")
@@ -118,19 +118,34 @@ def _inline_spans(
         cursor = closing.end()
 
 
-def _without_inline_examples(text: str, *, keep_code: bool = False) -> str:
+def _without_inline_examples(
+    text: str,
+    *,
+    keep_code: bool = False,
+    openings: re.Pattern[str] = _INLINE_EXAMPLE_RE,
+) -> str:
     rendered: list[str] = []
     cursor = 0
-    for start, end, marker in _inline_spans(text):
+    for start, end, marker in _inline_spans(text, openings):
         rendered.append(text[cursor:start])
         snippet = text[start:end]
-        if not keep_code:
+        if marker == "<":
+            # Keep the angle destination shape when this URL is a link target.
+            rendered.append("<" + "." * (end - start - 2) + ">")
+        elif not keep_code:
             rendered.append(_blank(snippet))
         elif marker != "<!--":
             rendered.append(snippet)
         cursor = end
     rendered.append(text[cursor:])
     return "".join(rendered)
+
+
+def _mask_escaped_brackets(text: str) -> str:
+    """Hide escaped bracket delimiters without moving label or target offsets."""
+    return _ESCAPED_LINK_CHARACTER_RE.sub(
+        lambda match: match[0] if match[0][1] == "\\" else "..", text
+    )
 
 
 def _normalize_reference_label(value: str) -> str:
@@ -219,12 +234,12 @@ def _read_references(
     for line in lines:
         body = line.body or ""
         if at_block_start and not line.nested:
-            match = _REFERENCE_DEFINITION_RE.fullmatch(body)
+            match = _REFERENCE_DEFINITION_RE.fullmatch(_mask_escaped_brackets(body))
             if match is not None:
-                label = _normalize_reference_label(match.group(1))
+                label = _normalize_reference_label(body[match.start(1) : match.end(1)])
                 if label:
                     try:
-                        target = _link_target(match.group(2))
+                        target = _link_target(body[match.start(2) : match.end(2)])
                     except ValueError as exc:
                         malformed.setdefault(label, (None, str(exc)))
                     else:
@@ -265,18 +280,13 @@ def _reference_label(text: str, match: re.Match[str]) -> str:
 
 
 def _link_matches(visible: str) -> Iterator[re.Match[str]]:
-    # Exclude escaped brackets before matching so they cannot consume the next
-    # link. Keep offsets and leave escaped backslash pairs intact.
-    syntax = _ESCAPED_LINK_CHARACTER_RE.sub(
-        lambda match: match[0] if match[0][1] == "\\" else "..", visible
-    )
-    return _LINK_RE.finditer(syntax)
+    return _LINK_RE.finditer(_mask_escaped_brackets(visible))
 
 
 def _read_links(
     text: str, references: dict[str, _Destination]
 ) -> tuple[tuple[LocalLink, ...], tuple[str, ...]]:
-    visible = _without_inline_examples(text)
+    visible = _without_inline_examples(text, openings=_INLINE_LITERAL_RE)
     links: list[LocalLink] = []
     errors: list[str] = []
 
@@ -434,7 +444,7 @@ def _heading_text(text: str, references: dict[str, _Destination]) -> str:
     replacements: list[tuple[int, int, str]] = []
     # Punctuation keeps delimiter boundaries around code, autolinks and comments.
     syntax = list(text)
-    for start, end, marker in _inline_spans(text, _HEADING_LITERAL_RE):
+    for start, end, marker in _inline_spans(text, _INLINE_LITERAL_RE):
         literal = (
             "" if marker == "<!--" else text[start + len(marker) : end - len(marker)]
         )
